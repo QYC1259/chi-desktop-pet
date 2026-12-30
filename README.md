@@ -9,11 +9,11 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/%E9%9B%B6%E4%BE%9D%E8%B5%96-%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93-ff7aa2" alt="零依赖 · 纯标准库">
   <img src="https://img.shields.io/badge/license-MIT%20%28code%29-blue" alt="MIT (code)">
-  <img src="https://img.shields.io/badge/version-v8.3-ff7aa2" alt="version v8.3">
+  <img src="https://img.shields.io/badge/version-v8.5-ff7aa2" alt="version v8.5">
 </p>
 
 <p align="center">
-  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.2/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.2 发布包</a>
+  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.5/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.5 发布包</a>
   ·
   <a href="CHANGELOG.md">更新日志</a>
   ·
@@ -39,7 +39,7 @@
   - **🌱 养成**：10 种喂食（带背包数量）、洗澡、睡觉、学习、散步、玩玩具
   - **🎮 一起玩**：猜拳 / 扔球 / 躲猫猫 / 接爱心 / 跳舞派对 / 今日运势
   - **🖼 收集**：商店 / 任务 / 日记 / 成就 / 图鉴 / 装扮
-  - **⚙ 设置**：跟随鼠标、坐窗口、季节粒子、显示开关、大小、番茄钟、退出
+  - **⚙ 设置**：跟随鼠标、坐窗口、季节粒子、显示开关、**置顶开关**、**鼠标穿透**、大小、番茄钟、退出
 - 托盘**右键**是快捷菜单，**双击**显示/隐藏小叽，**悬停**看等级与心情；资源管理器（任务栏）重启后图标会自动恢复
 - 粉色系主题：圆角进度条与按钮、圆角气泡带小尾巴，所有小窗口都有小叽图标
 
@@ -89,17 +89,36 @@
 
 打开后她会贴在当前活动窗口的顶边晃腿，窗口移动她跟着走，窗口最大化也不会飞出屏幕。也可以让她**跟随鼠标**，或一键**回右下角**。
 
+### 📌 置顶 / 鼠标穿透（v8.4）
+
+- **置顶显示**（默认开）：关掉后小叽和面板就不再压在所有窗口上面，可以被其他窗口盖住。面板 ⚙ 设置、托盘右键菜单、右键小叽菜单都能开关，状态会保存。
+- **鼠标穿透**：打开后点击会穿过小叽落到下面的窗口/桌面，她照常动画但点不到她——所以关闭要从**托盘右键菜单**或**面板 ⚙ 设置**里关。状态会保存，下次启动自动生效。
+
 ---
 
 ## 🚀 安装运行
 
 需要 **Windows** + **Python 3.10 或更高版本**。无需安装任何第三方包（纯标准库 `tkinter` + `ctypes`）。
 
-### 第 1 步：下载并解压
+### 第 1 步：下载，先解除锁定，再解压
 
 从 [Releases](https://github.com/QYC1259/chi-desktop-pet/releases) 下载
-[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.2/chi-desktop-pet-standalone.zip)，
-解压到一个你喜欢的位置（比如 `D:\chi-desktop-pet`）。也可以直接克隆本仓库。
+[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.5/chi-desktop-pet-standalone.zip)。
+
+> ⚠️ **解压前先解除锁定，不然会弹「无法验证发布者」警告**：
+> 右键 zip → **属性** → 「常规」页最下方勾选 **解除锁定** → 确定，然后再解压。
+> 这是 Windows 给所有网上下载文件的标记（Mark of the Web）；本程序是开源小作品、
+> 没有数字签名，所以会弹这个警告，不代表有病毒。已经解压了也没关系，
+> 双击启动时点「运行」即可。
+
+解压后得到 `chi-desktop-pet` 文件夹，里面只有三样东西，一眼就能看到启动器：
+
+```
+chi-desktop-pet/
+├─ 启动小叽.bat    ← 双击这个启动
+├─ 使用说明.txt
+└─ app/            ← 程序本体和图片素材，不用管
+```
 
 ### 第 2 步：确认装了 Python（没装的看这里）
 
@@ -111,18 +130,19 @@
 
 ### 第 3 步：双击启动
 
-双击文件夹里的 **`start_chi.bat`**，小叽就会出现在桌面右下角，托盘里也有她的图标。
-（等价命令：`pythonw chi_pet_standalone.py`）
+双击文件夹里的 **`启动小叽.bat`**，小叽就会出现在桌面上，托盘里也有她的图标。
+（等价命令：在 `app` 文件夹里运行 `pythonw chi_pet_standalone.py`）
 
 ### 开机自启（可选）
 
 1. 按 `Win+R`，输入 `shell:startup` 回车，打开启动文件夹
-2. 右键 `start_chi.bat` → 发送到 → 桌面快捷方式（或创建快捷方式），把快捷方式放进启动文件夹
+2. 右键 `启动小叽.bat` → 发送到 → 桌面快捷方式（或创建快捷方式），把快捷方式放进启动文件夹
 3. 以后开机小叽就自己出来啦
 
 ### 覆盖升级
 
-把新版文件覆盖到旧文件夹即可，**`chi_save.json` 存档保留别删**，等级、装扮、成就都在里面。
+新版是 `chi-desktop-pet/` 结构：把旧文件夹里的 **`chi_save.json`**（和 `chi_save.bak.json`）
+复制到新版的 **`app/` 文件夹**里再启动，等级、装扮、成就都在。
 升级前先从托盘/右键菜单退出旧版（见[常见问题](#-常见问题)）。
 
 ---
@@ -223,21 +243,23 @@
 找到后可以把她拖到任务栏上常驻显示。如果还是没有，右键小叽看菜单里的「托盘状态」，
 或查看同文件夹下的 `tray_debug.log` 诊断日志——托盘失败也不会影响桌宠本体，右键小叽照样能打开面板。
 
-**双击 start_chi.bat 没反应 / 新版起不来？**
+**双击「启动小叽.bat」没反应 / 新版起不来？**
 多半是旧版还在后台跑：程序有单实例保护，第二个实例会直接退出（防止两个小叽把存档搞乱）。
 先从托盘图标或右键菜单退出旧版；找不到的话按 `Ctrl+Shift+Esc` 打开**任务管理器**，
-结束名为 **Python**（`pythonw.exe`）的进程，再重新双击 `start_chi.bat`。
+结束名为 **Python**（`pythonw.exe`）的进程，再重新双击 `启动小叽.bat`。
 
 **存档在哪？怎么迁移？**
-就在程序文件夹里：`chi_save.json`（备份 `chi_save.bak.json`）。
-换电脑、换文件夹时把这个文件一起带过去放进新文件夹，启动即恢复；
+在 `app/` 文件夹里：`app/chi_save.json`（备份 `app/chi_save.bak.json`）。
+换电脑、换文件夹时把这个文件一起带过去放进新版的 `app/`，启动即恢复；
 覆盖升级时也别删它。想从零开始就删掉它（等级/装扮/成就都会清零）。
 
-**杀毒软件拦截 start_chi.bat？**
-`.bat` 只是两行命令（切到本文件夹 + `pythonw chi_pet_standalone.py`），可以用记事本打开检查；
-源码 `chi_pet_standalone.py` 也是纯文本、纯标准库，不联网、不写注册表。
-确认无误后在杀毒软件里选择允许/添加信任；实在不放心，也可以不用 bat，
-在文件夹里打开终端手动运行 `pythonw chi_pet_standalone.py`。
+**弹出「无法验证发布者」安全警告 / 杀毒软件拦截？**
+下载的 zip 带 Windows 的网络标记、程序又没有数字签名，就会弹这个警告——
+按[安装第 1 步](#第-1-步下载先解除锁定再解压)先对 zip「解除锁定」再解压，就不会弹了；
+已经弹了点「运行」即可。`启动小叽.bat` 只是切到 `app/` 并运行 Python 脚本，
+可以用记事本打开检查；源码 `app/chi_pet_standalone.py` 也是纯文本、纯标准库，
+不联网、不写注册表。确认无误后在杀毒软件里选择允许/添加信任；
+实在不放心，也可以不用 bat，在 `app/` 里打开终端手动运行 `pythonw chi_pet_standalone.py`。
 
 **没有 Python 怎么办？**
 按上面[安装第 2 步](#第-2-步确认装了-python没装的看这里)装一个，记得勾 **Add python.exe to PATH**。
@@ -245,7 +267,7 @@
 
 **怎么卸载？**
 先退出小叽，然后删掉整个程序文件夹，再删掉 `shell:startup` 里你放的快捷方式（如果放了）。
-存档和日志都在文件夹内，不想丢进度的话删之前先把 `chi_save.json` 备份出来。
+存档和日志都在文件夹内，不想丢进度的话删之前先把 `app/chi_save.json` 备份出来。
 
 **能在 macOS / Linux 上跑吗？**
 不能。透明窗口、系统托盘、坐活动窗口都依赖 Windows 的 Win32 API，目前仅支持 Windows。

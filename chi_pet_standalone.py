@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-小叽独立桌宠 v8.3 托盘面板版（60fps）
+小叽独立桌宠 v8.4 置顶/穿透版（60fps）
 纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
 
 功能一览：
@@ -19,6 +19,7 @@
 - 时段台词：早/午/晚/深夜不同的话；设置持久化（大小/跟随/粒子/好感）
 操作：单击摸头 / 连点生气 / 双击跳 / 拖动松手掉落 / 滚轮缩放 / 右键菜单
 - 托盘：左键打开精美面板（养成/一起玩/收集/设置全在里面），右键快捷菜单，双击显示/隐藏
+- 置顶开关：小叽和面板可取消置顶；鼠标穿透开关：点击穿过小叽（用托盘/面板关闭）
 """
 import os, sys, math, time, random, json, shutil, datetime, queue, threading
 if sys.platform != "win32":
@@ -260,7 +261,8 @@ def mood_emoji(mood):
 
 def default_save():
     return {"affection": 0, "height": 190, "follow": False,
-            "particles": True, "sit_window": False, "feeds": 0, "pats": 0,
+            "particles": True, "sit_window": False, "topmost": True,
+            "click_through": False, "feeds": 0, "pats": 0,
             "pomodoros": 0, "best_score": 0, "stars": 0, "stars_earned": 0,
             "rps_w": 0, "rps_l": 0, "rps_d": 0, "fetch_count": 0,
             "hide_found": 0, "parties": 0, "fortunes": 0, "combo_best": 0,
@@ -330,6 +332,22 @@ def seat_target(rect, cur_x, w, h, sw, sh):
     return tx, ty
 
 
+# ================= v8.4 置顶 / 鼠标穿透 =================
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020   # 鼠标穿透：点击落到下层窗口
+WS_EX_LAYERED = 0x00080000       # 分层窗口（透明色也靠它）
+CLICK_THROUGH_BITS = WS_EX_TRANSPARENT | WS_EX_LAYERED
+
+def click_through_exstyle(exstyle, enabled):
+    """算开关鼠标穿透后的扩展样式（纯函数，方便测试）。
+    开：加上 TRANSPARENT|LAYERED。关：只摘 TRANSPARENT——LAYERED 是
+    tkinter 透明色（-transparentcolor）赖以工作的，摘掉她背景会变品红，
+    所以保留；只摘 TRANSPARENT 就完全恢复点击。"""
+    exstyle = int(exstyle) & 0xFFFFFFFF
+    if enabled:
+        return exstyle | CLICK_THROUGH_BITS
+    return exstyle & ~WS_EX_TRANSPARENT
+
 # ================= v8 主题 =================
 THEME = {
     "bg": "#fff7f9", "card": "#ffffff", "ink": "#7a4a5a", "title": "#d6336c",
@@ -379,6 +397,8 @@ TRAY_MENU = [
     ("check:follow", "跟随鼠标"),
     ("check:sit_window", "坐在活动窗口上"),
     ("check:particles", "季节粒子"),
+    ("check:topmost", "置顶显示"),
+    ("check:click_through", "鼠标穿透（用托盘关闭）"),
     ("-", ""),
     ("quit", "退出小叽"),
 ]
@@ -392,6 +412,7 @@ def dashboard_actions():
             "fetch", "hide", "heart_game", "party", "fortune",
             "shop", "quests", "diary", "achievements", "album",
             "toggle_follow", "toggle_sit", "toggle_particles", "toggle_visible",
+            "toggle_topmost", "toggle_click_through",
             "size_down", "size_up", "pomo_cancel", "home", "perform", "quit",
             "status", "tray_status"]
     acts += [f"feed:{k}" for k in FOOD_ITEMS]
@@ -708,6 +729,8 @@ class Pet:
         self.follow = bool(self.save.get("follow"))
         self.particles_on = bool(self.save.get("particles", True))
         self.sit_window = bool(self.save.get("sit_window"))
+        self.topmost = bool(self.save.get("topmost", True))
+        self.click_through = bool(self.save.get("click_through", False))
         self.facing = 1
         self.state = "idle"
         self.state_until = 0
@@ -761,7 +784,7 @@ class Pet:
         self.ensure_day()
 
         root.overrideredirect(True)
-        root.attributes("-topmost", True)
+        root.attributes("-topmost", self.topmost)
         root.attributes("-transparentcolor", KEY)
         root.configure(bg=KEY)
         self.bubble = tk.Canvas(root, bg=KEY, highlightthickness=0, bd=0,
@@ -782,9 +805,14 @@ class Pet:
         c.bind("<MouseWheel>", lambda e: self.resize(self.height + (20 if e.delta > 0 else -20)))
         c.bind("<Button-3>", self.show_menu)
 
+        if self.click_through:      # 存档里开着穿透：启动就生效
+            root.update_idletasks()
+            if not self._apply_click_through(True):
+                self.click_through = False
         greet = {"morning": "早上好呀！", "noon": "中午好呀！",
                  "evening": "晚上好呀！", "night": "这么晚还没睡呀"}[self.daypart()]
-        self.say(f"{greet}我是小叽，Lv.{self.level()}「{stage_of(self.level())[1]}」")
+        self.say(f"{greet}我是小叽，Lv.{self.level()}「{stage_of(self.level())[1]}」"
+                 + ("（鼠标穿透中，用托盘关闭）" if self.click_through else ""))
         self.set_state("wave", 1.8)
         root.protocol("WM_DELETE_WINDOW", self.quit)
         # ---- v8 系统托盘 ----
@@ -807,6 +835,7 @@ class Pet:
     def persist(self):
         self.save.update(height=self.height, follow=self.follow,
                          particles=self.particles_on, sit_window=self.sit_window,
+                         topmost=self.topmost, click_through=self.click_through,
                          mood=int(self.mood), accessory=self.accessory,
                          hunger=int(self.hunger), energy=int(self.energy),
                          cleanliness=int(self.cleanliness))
@@ -1053,6 +1082,126 @@ class Pet:
         self.seat_xy = (self.x, self.y)   # 从当前位置出发，不瞬移
         self.say("我坐到窗口上去啦" if self.sit_window else "下来啦")
         self.persist()
+
+    # ---- v8.4 置顶 / 鼠标穿透 ----
+    def _log_win(self, msg):
+        try:
+            with open(os.path.join(HERE, "tray_debug.log"), "a",
+                      encoding="utf-8") as f:
+                f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
+        except Exception:
+            pass
+
+    def _pet_hwnds(self, user32):
+        """小叽窗口的 HWND 列表。tkinter 的 winfo_id() 在 Windows 上是
+        子窗口句柄，真正的顶层框架要 GetParent；两个都设最稳妥。"""
+        hwnds = []
+        try:
+            wid = int(self.root.winfo_id())
+        except Exception:
+            wid = 0
+        if wid:
+            hwnds.append(wid)
+            try:
+                parent = user32.GetParent(wid)
+                parent = int(parent) if parent else 0
+            except Exception:
+                parent = 0
+            if parent and parent not in hwnds:
+                try:
+                    desktop = int(user32.GetDesktopWindow() or 0)
+                except Exception:
+                    desktop = 0
+                if parent != desktop:
+                    hwnds.append(parent)
+        return hwnds
+
+    def _apply_click_through(self, enabled):
+        """给小叽窗口加/摘 WS_EX_TRANSPARENT。成功返回 True。"""
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            VP = ctypes.c_void_p
+            user32.GetParent.argtypes = [VP]; user32.GetParent.restype = VP
+            user32.GetDesktopWindow.argtypes = []
+            user32.GetDesktopWindow.restype = VP
+            # 64 位要用 Ptr 版；老系统没有时回退普通版
+            get_long = getattr(user32, "GetWindowLongPtrW", None) or \
+                user32.GetWindowLongW
+            set_long = getattr(user32, "SetWindowLongPtrW", None) or \
+                user32.SetWindowLongW
+            get_long.argtypes = [VP, ctypes.c_int]
+            get_long.restype = ctypes.c_ssize_t
+            set_long.argtypes = [VP, ctypes.c_int, ctypes.c_ssize_t]
+            set_long.restype = ctypes.c_ssize_t
+            user32.SetWindowPos.argtypes = [VP, VP, ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_uint]
+            user32.SetWindowPos.restype = wintypes.BOOL
+            hwnds = self._pet_hwnds(user32)
+            if not hwnds:
+                self._log_win("鼠标穿透：拿不到窗口句柄")
+                return False
+            set_err = getattr(ctypes, "set_last_error", lambda _x: None)
+            get_err = getattr(ctypes, "get_last_error", lambda: 0)
+            ok = True
+            for hwnd in hwnds:
+                set_err(0)
+                ex = get_long(hwnd, GWL_EXSTYLE)
+                err = get_err()
+                if ex == 0 and err:
+                    self._log_win(f"鼠标穿透 GetWindowLong 失败 hwnd={hwnd:#x} err={err}")
+                    ok = False
+                    continue
+                new_ex = click_through_exstyle(ex, enabled)
+                set_err(0)
+                prev = set_long(hwnd, GWL_EXSTYLE, new_ex)
+                err = get_err()
+                if prev == 0 and err:
+                    self._log_win(f"鼠标穿透 SetWindowLong 失败 hwnd={hwnd:#x} err={err}")
+                    ok = False
+                    continue
+                # SWP_NOMOVE|NOSIZE|NOZORDER|NOACTIVATE|FRAMECHANGED 让样式立即生效
+                user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                                    0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
+                self._log_win(f"鼠标穿透 {'开' if enabled else '关'} hwnd={hwnd:#x} "
+                              f"exstyle {ex & 0xFFFFFFFF:#x} -> {new_ex:#x}")
+            return ok
+        except Exception as e:
+            self._log_win(f"鼠标穿透异常：{e!r}")
+            return False
+
+    def toggle_click_through(self):
+        want = not self.click_through
+        if self._apply_click_through(want):
+            self.click_through = want
+            self.say("鼠标穿透开啦，点我会穿过去哦（用托盘或面板关闭）" if want
+                     else "鼠标穿透关啦，又能摸我了", 4)
+        else:
+            self.say("鼠标穿透设置失败，看 tray_debug.log", 4)
+        self.persist()
+        self._sync_tray()
+
+    def toggle_topmost(self):
+        self.topmost = not self.topmost
+        self._apply_topmost()
+        self.say("置顶啦，我一直陪着你" if self.topmost
+                 else "不置顶啦，我躲到窗口后面去", 3.5)
+        self.persist()
+        self._sync_tray()
+
+    def _apply_topmost(self):
+        wins = [self.root]
+        if self.dashboard is not None:
+            wins.append(self.dashboard)
+        wins.extend(self.windows.values())
+        for win in wins:
+            try:
+                if win.winfo_exists():
+                    win.attributes("-topmost", self.topmost)
+                    if self.topmost:
+                        win.lift()
+            except Exception:
+                pass
 
     def home(self):
         self.sit_window = False
@@ -1644,7 +1793,7 @@ class Pet:
         win.title(title)
         win.geometry(f"{w}x{h}")
         win.configure(bg=THEME["bg"])
-        win.attributes("-topmost", True)
+        win.attributes("-topmost", self.topmost)
         try:
             win.iconbitmap(os.path.join(HERE, "chi.ico"))
         except Exception:
@@ -1856,6 +2005,7 @@ class Pet:
             try:
                 if self.dashboard.winfo_exists():
                     self.dashboard.deiconify()
+                    self.dashboard.attributes("-topmost", self.topmost)
                     self.dashboard.lift()
                     self.dashboard.focus_force()
                     self._refresh_dashboard(rebuild=True)
@@ -1875,7 +2025,7 @@ class Pet:
         win.geometry(f"{W}x{H}+{x}+{y}")
         win.resizable(False, False)
         win.configure(bg=THEME["bg"])
-        win.attributes("-topmost", True)
+        win.attributes("-topmost", self.topmost)
         try:
             win.iconbitmap(os.path.join(HERE, "chi.ico"))
         except Exception:
@@ -2123,7 +2273,10 @@ class Pet:
                 (("✓ " if self.sit_window else "") + "坐在活动窗口上", "toggle_sit"),
                 (("✓ " if self.particles_on else "") + "季节粒子", "toggle_particles"),
                 (("✓ " if getattr(self, "visible", True) else "") + "显示小叽",
-                 "toggle_visible")], 2)
+                 "toggle_visible"),
+                (("✓ " if self.topmost else "") + "置顶显示", "toggle_topmost"),
+                (("✓ " if self.click_through else "") + "鼠标穿透（用托盘关闭）",
+                 "toggle_click_through")], 2)
             self._dash_section(content, f"📏 大小（当前 {self.height}）")
             self._dash_grid(content, [("➖ 变小", "size_down"),
                                       ("➕ 变大", "size_up")], 2)
@@ -2212,6 +2365,8 @@ class Pet:
                 "toggle_sit": self.toggle_sit,
                 "toggle_particles": self.toggle_particles,
                 "toggle_visible": self.toggle_visible,
+                "toggle_topmost": self.toggle_topmost,
+                "toggle_click_through": self.toggle_click_through,
                 "size_down": lambda: self.resize(self.height - 20),
                 "size_up": lambda: self.resize(self.height + 20),
                 "pomo_cancel": self.cancel_pomodoro,
@@ -2313,6 +2468,9 @@ class Pet:
         m.add_command(label=("✓ " if self.follow else "") + "跟随鼠标", command=self.toggle_follow)
         m.add_command(label=("✓ " if self.sit_window else "") + "坐在活动窗口上", command=self.toggle_sit)
         m.add_command(label=("✓ " if self.particles_on else "") + "季节粒子", command=self.toggle_particles)
+        m.add_command(label=("✓ " if self.topmost else "") + "置顶显示", command=self.toggle_topmost)
+        m.add_command(label=("✓ " if self.click_through else "") + "鼠标穿透（用托盘关闭）",
+                      command=self.toggle_click_through)
         size = tk.Menu(m, tearoff=0)
         for label, h in [("小", 130), ("中", 190), ("大", 260), ("特大", 340)]:
             size.add_command(label=label, command=lambda h=h: self.resize(h))
@@ -2331,13 +2489,17 @@ class Pet:
                                       f" 🪙{self.save.get('coins', 0)}")
         self.tray_state["checks"] = {"follow": self.follow,
                                      "sit_window": self.sit_window,
-                                     "particles": self.particles_on}
+                                     "particles": self.particles_on,
+                                     "topmost": self.topmost,
+                                     "click_through": self.click_through}
 
     def toggle_visible(self):
         self.visible = not self.visible
         if self.visible:
             self.root.deiconify()
-            self.root.attributes("-topmost", True)
+            self.root.attributes("-topmost", self.topmost)
+            if self.click_through:   # 重新显示后确保穿透样式还在
+                self.root.after_idle(lambda: self._apply_click_through(True))
         else:
             self.root.withdraw()
 
@@ -2362,6 +2524,8 @@ class Pet:
             "check:follow": self.toggle_follow,
             "check:sit_window": self.toggle_sit,
             "check:particles": self.toggle_particles,
+            "check:topmost": self.toggle_topmost,
+            "check:click_through": self.toggle_click_through,
             "quit": self.quit,
         }
         fn = table.get(action)
