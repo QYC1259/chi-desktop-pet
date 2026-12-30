@@ -1,0 +1,2719 @@
+# -*- coding: utf-8 -*-
+"""
+小叽独立桌宠 v8.2 托盘面板版（60fps）
+纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
+
+功能一览：
+- 22 种姿势：站立/挥手/睡觉/跳跃/眨眼/走路/比心/摇摆/跳舞/看书/吃蛋糕/
+  伸懒腰/惊讶/生气/晃腿/躺睡/思考/欢呼/喝茶/害羞
+- 待机生活：眨眼、摇摆、随机活动、自己散步、朝向并探向鼠标
+- 好感度系统：摸头/投喂涨好感，等级称号，存档 chi_save.json
+- 投喂：蛋糕/团子/热茶，不同反应
+- 番茄钟：25 分钟专注（思考姿势陪学）+ 结束欢呼铃声；5 分钟休息
+- 一起玩：猜拳 / 扔球 / 躲猫猫 / 接爱心 / 跳舞派对 / 今日运势
+- 装扮：蝴蝶结/猫耳/小皇冠/眼镜，好感或星星解锁；星星货币 + 成就系统
+- 心情系统：互动涨心情，心情影响她自己选的活动和台词（没有任何定时提醒）
+- 坐在窗口上：贴在当前活动窗口顶边，窗口动她跟着走
+- 接爱心小游戏：爱心从天上掉，移动她去接，计分
+- 季节粒子：冬天雪花、春天花瓣、秋天落叶（可开关）
+- 时段台词：早/午/晚/深夜不同的话；设置持久化（大小/跟随/粒子/好感）
+操作：单击摸头 / 连点生气 / 双击跳 / 拖动松手掉落 / 滚轮缩放 / 右键菜单
+- 托盘：左键打开精美面板（养成/一起玩/收集/设置全在里面），右键快捷菜单，双击显示/隐藏
+"""
+import os, sys, math, time, random, json, shutil, datetime, queue, threading
+if sys.platform != "win32":
+    print("只能在 Windows 上运行"); sys.exit(1)
+import ctypes
+from ctypes import wintypes
+import tkinter as tk
+import tkinter.font as tkfont
+try:
+    import winsound
+except Exception:
+    winsound = None
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+except Exception:
+    pass
+
+KEY = "#ff00ff"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SAVE_PATH = os.path.join(HERE, "chi_save.json")
+POSES = ("idle", "wave", "sleep", "jump", "blink", "walk1", "walk2", "heart",
+         "swayl", "swayr", "dance", "read", "eat", "stretch", "surprise",
+         "pout", "sit", "lie", "think", "cheer", "tea", "shy")
+
+PHRASES = {
+    "morning": ["早上好呀！", "新的一天开始啦", "吃早饭了吗？", "今天也要加油哦"],
+    "noon":    ["中午啦，吃饭了吗？", "午休一下吧", "下午继续冲！"],
+    "evening": ["晚上好呀", "今天辛苦啦", "复试冲冲冲！", "osu 打得不错嘛"],
+    "night":   ["夜深啦", "星星出来了", "我陪你", "安安静静的夜晚"],
+    "any":     ["在看我吗？", "摸摸头~", "嘿嘿", "想吃团子了", "我陪你",
+                "窗外天气怎么样？", "哼哼~", "今天玩点什么？"],
+    "happy":   ["好开心呀！", "嘿嘿嘿~", "想跳舞！", "和你在一起真好", "啦啦啦~"],
+    "low":     ["有点没精神……", "摸摸我嘛", "想躺一会儿", "陪我玩会儿吧"],
+}
+ACT_PHRASES = {"dance": "啦啦啦~", "read": "这本书好看", "eat": "好吃！",
+               "stretch": "伸个懒腰~", "sit": "晃晃腿", "heart": "送你一颗心~",
+               "wave": "你好呀！", "think": "嗯……让我想想", "cheer": "加油加油！",
+               "tea": "呼——好茶", "shy": "别、别一直看我啦", "sleep": "Zzz..."}
+FOODS = {"cake": ("eat", "草莓蛋糕！最喜欢了", 5),
+         "dango": ("eat", "团子团子~", 3),
+         "tea": ("tea", "热茶，暖暖的", 2)}
+# 好感等级: (下限, 称号)
+LEVELS = [(0, "初次见面"), (30, "有点熟悉"), (100, "好朋友"), (250, "亲密无间"),
+          (500, "形影不离"), (1000, "命中注定")]
+
+
+def level_of(aff):
+    name = LEVELS[0][1]
+    for need, title in LEVELS:
+        if aff >= need:
+            name = title
+    return name
+
+
+RPS = {"rock": ("石头", "✊"), "scissors": ("剪刀", "✌️"), "paper": ("布", "🖐️")}
+RPS_BEATS = {"rock": "scissors", "scissors": "paper", "paper": "rock"}
+
+
+def rps_result(player, hers):
+    if player == hers:
+        return "draw"
+    return "win" if RPS_BEATS[player] == hers else "lose"
+
+
+# 装扮: key -> (名字, 解锁好感等级下标, 星星价)
+ACCESSORIES = {"bow": ("🎀 蝴蝶结", 0, 0), "glasses": ("👓 眼镜", 2, 10),
+               "catears": ("🐱 猫耳", 3, 20), "crown": ("👑 小皇冠", 4, 40)}
+
+# 成就: (id, 名字, 说明, 条件(save)->bool)
+ACHIEVEMENTS = [
+    ("first_feed", "第一次投喂", "投喂她一次", lambda s: s.get("feeds", 0) >= 1),
+    ("pats100", "摸头达人", "累计摸头 100 次", lambda s: s.get("pats", 0) >= 100),
+    ("combo25", "连摸高手", "连摸 combo 达到 25", lambda s: s.get("combo_best", 0) >= 25),
+    ("rps10", "猜拳高手", "猜拳赢 10 次", lambda s: s.get("rps_w", 0) >= 10),
+    ("fetch10", "捡球小能手", "扔球玩 10 次", lambda s: s.get("fetch_count", 0) >= 10),
+    ("hide5", "躲猫猫猎手", "躲猫猫找到她 5 次", lambda s: s.get("hide_found", 0) >= 5),
+    ("heart20", "爱心收藏家", "接爱心单局 20 分", lambda s: s.get("best_score", 0) >= 20),
+    ("party5", "舞会常客", "跳舞派对 5 次", lambda s: s.get("parties", 0) >= 5),
+    ("pomo5", "专注伙伴", "完成 5 个番茄钟", lambda s: s.get("pomodoros", 0) >= 5),
+    ("aff3", "好朋友", "好感达到「好朋友」", lambda s: level_index(s.get("affection", 0)) >= 2),
+    ("aff6", "命中注定", "好感达到「命中注定」", lambda s: level_index(s.get("affection", 0)) >= 5),
+    ("stars50", "小富婆", "累计赚到 50 颗星星", lambda s: s.get("stars_earned", 0) >= 50),
+    ("lv10", "少女初成", "养成等级达到 Lv.10", lambda s: level_from_xp(s.get("xp", 0))[0] >= 10),
+    ("lv20", "闪耀之星", "养成等级达到 Lv.20", lambda s: level_from_xp(s.get("xp", 0))[0] >= 20),
+    ("lv35", "传说小叽", "养成等级达到 Lv.35", lambda s: level_from_xp(s.get("xp", 0))[0] >= 35),
+    ("bath10", "香香公主", "洗澡 10 次", lambda s: s.get("baths", 0) >= 10),
+    ("study10", "小学霸", "学习 10 次", lambda s: s.get("studies", 0) >= 10),
+    ("walk10", "散步达人", "散步 10 次", lambda s: s.get("walks", 0) >= 10),
+    ("quest20", "任务达人", "领取 20 次任务奖励", lambda s: s.get("quests_claimed", 0) >= 20),
+    ("coins1000", "小富翁", "累计赚到 1000 金币", lambda s: s.get("coins_earned", 0) >= 1000),
+    ("diary7", "日记少女", "写满 7 篇日记", lambda s: len(s.get("diary", [])) >= 7),
+    ("toys3", "玩具收藏家", "拥有 3 件玩具", lambda s: len(s.get("toys_owned", [])) >= 3),
+    ("skill5", "一技之长", "任意技能达到 Lv.5",
+     lambda s: any(v.get("lv", 1) >= 5 for v in s.get("skills", {}).values())),
+]
+
+FORTUNES = [
+    ("★★★★★ 大吉！今天抽卡必出货，考试全会", 5),
+    ("★★★★☆ 吉，适合打 osu 冲 pp", 4),
+    ("★★★★☆ 吉，村民会刷出好附魔", 4),
+    ("★★★☆☆ 中吉，平平淡淡也是福", 3),
+    ("★★★☆☆ 中吉，适合摸鱼和摸我", 3),
+    ("★★☆☆☆ 小吉，记得存档", 2),
+    ("★☆☆☆☆ 末吉……不过有我陪你，没事的", 1),
+    ("★★★★★ 大吉！今天适合告白……我是说对代码告白", 5),
+]
+
+
+# ================= 养成系统 v7 =================
+# 食物: key -> (名字, 价格金币[0=常备免费], 饱腹, 心情, 健康加成, 好感, 姿势, 台词, 解锁阶段下标)
+FOOD_ITEMS = {
+    "cake":  ("🍰 草莓蛋糕", 0, 22, 8, 0, 5, "eat", "草莓蛋糕！最喜欢了", 0),
+    "dango": ("🍡 团子", 0, 15, 5, 0, 3, "eat", "团子团子~", 0),
+    "tea":   ("🍵 热茶", 0, 4, 5, 3, 2, "tea", "热茶，暖暖的", 0),
+    "onigiri": ("🍙 饭团", 25, 34, 4, 2, 3, "eat", "饭团吃饱饱！", 0),
+    "ramen": ("🍜 拉面", 45, 48, 8, 0, 4, "eat", "吸溜吸溜，拉面最棒了", 1),
+    "sushi": ("🍣 寿司拼盘", 80, 42, 12, 4, 6, "eat", "寿司！好高级的味道", 2),
+    "salad": ("🥗 蔬菜沙拉", 35, 20, 3, 10, 3, "eat", "清清爽爽，身体变轻啦", 1),
+    "pudding": ("🍮 布丁", 40, 16, 14, 0, 5, "eat", "布丁duang duang的~", 1),
+    "steak": ("🥩 牛排", 120, 65, 12, 2, 7, "eat", "牛排！力量涌上来了", 3),
+    "feast": ("🍱 豪华便当", 180, 80, 18, 8, 10, "eat", "豪华便当！幸福满格", 4),
+}
+# 玩具: key -> (名字, 价格, 心情, 技能, 台词)
+TOY_ITEMS = {
+    "yarn": ("🧶 毛线球", 120, 10, "sport", "毛线球！追追追~"),
+    "bubble": ("🫧 泡泡机", 180, 12, "dance", "泡泡飘呀飘，好梦幻"),
+    "guitar": ("🎸 小吉他", 320, 14, "dance", "我弹给你听，啦啦啦~"),
+    "kite": ("🪁 小风筝", 220, 12, "sport", "风筝飞起来啦！"),
+    "book": ("📚 绘本", 150, 8, "scholar", "这本绘本好好看"),
+}
+SKILLS = {"dance": "💃 舞蹈", "cooking": "🍳 厨艺", "scholar": "📖 学识", "sport": "🏃 运动"}
+# 成长阶段: (最低等级, 名字, 体型倍率)
+STAGES = [(1, "幼年", 0.85), (5, "成长", 0.95), (10, "少女", 1.0),
+          (20, "闪耀", 1.08), (35, "传说", 1.15)]
+MAX_LEVEL = 50
+
+
+def xp_need(level):
+    """从 level 升到 level+1 需要的 XP（长期曲线）。"""
+    return 70 + 35 * level + 2 * level * level
+
+
+def level_from_xp(total_xp):
+    """总 XP -> (等级, 当前级内XP, 本级所需XP)。"""
+    lv, rest = 1, max(0, int(total_xp))
+    while lv < MAX_LEVEL and rest >= xp_need(lv):
+        rest -= xp_need(lv)
+        lv += 1
+    return lv, rest, (xp_need(lv) if lv < MAX_LEVEL else 0)
+
+
+def stage_of(level):
+    idx = 0
+    for i, (need, _n, _m) in enumerate(STAGES):
+        if level >= need:
+            idx = i
+    return idx, STAGES[idx][1], STAGES[idx][2]
+
+
+def skill_need(lv):
+    return int(100 * (lv ** 1.5))
+
+
+def health_of(hunger, energy, cleanliness, mood):
+    """健康由四项派生，保底 30，永远不会生重病。"""
+    avg = hunger * 0.3 + energy * 0.3 + cleanliness * 0.2 + mood * 0.2
+    return max(30.0, min(100.0, 30 + 0.7 * avg))
+
+
+# 每日任务池: (id, 名字, 指标, 目标, 金币, XP)
+DAILY_QUESTS = [
+    ("q_pats", "摸摸头 10 次", "pats", 10, 30, 35),
+    ("q_feed", "投喂 2 次", "feeds", 2, 30, 35),
+    ("q_rps", "猜拳赢 2 次", "rps_win", 2, 35, 40),
+    ("q_fetch", "扔球 3 次", "fetch", 3, 35, 40),
+    ("q_bath", "洗个澡", "baths", 1, 25, 30),
+    ("q_study", "学习 10 分钟", "studies", 1, 45, 55),
+    ("q_party", "跳舞派对 1 次", "party", 1, 30, 35),
+    ("q_walk", "散步 1 次", "walks", 1, 30, 35),
+    ("q_game", "接爱心 1 局", "game", 1, 30, 35),
+    ("q_toy", "玩玩具 2 次", "toy", 2, 25, 30),
+    ("q_pomo", "完成 1 个番茄钟", "pomodoro", 1, 50, 60),
+    ("q_hide", "躲猫猫找到她 1 次", "hide", 1, 35, 40),
+]
+WEEKLY_QUESTS = [
+    ("w_pats", "本周摸头 80 次", "pats", 80, 300, 280),
+    ("w_feed", "本周投喂 12 次", "feeds", 12, 300, 280),
+    ("w_study", "本周学习 5 次", "studies", 5, 380, 350),
+    ("w_fetch", "本周扔球 15 次", "fetch", 15, 320, 300),
+    ("w_party", "本周跳舞派对 4 次", "party", 4, 300, 280),
+    ("w_bath", "本周洗澡 5 次", "baths", 5, 260, 240),
+]
+QUEST_BY_ID = {q[0]: q for q in DAILY_QUESTS + WEEKLY_QUESTS}
+
+
+def gen_daily_quests(date_str):
+    rng = random.Random("chi-" + date_str)
+    return [{"id": q[0], "claimed": False} for q in rng.sample(DAILY_QUESTS, 3)]
+
+
+def gen_weekly_quest(week_str):
+    rng = random.Random("chi-w-" + week_str)
+    return {"id": rng.choice(WEEKLY_QUESTS)[0], "claimed": False}
+
+
+def diary_text(date_str, counters, level):
+    """根据当天计数生成一篇小叽日记。"""
+    bits = []
+    if counters.get("feeds"):
+        bits.append(f"吃了{counters['feeds']}次好吃的")
+    if counters.get("pats"):
+        bits.append(f"被摸了{counters['pats']}次头")
+    games = counters.get("fetch", 0) + counters.get("party", 0) + counters.get("game", 0)
+    if games:
+        bits.append(f"一起玩了{games}次游戏")
+    if counters.get("studies"):
+        bits.append("认真学习了")
+    if counters.get("baths"):
+        bits.append("洗了个香香的澡")
+    if counters.get("walks"):
+        bits.append("去散步看风景了")
+    body = "，".join(bits) if bits else "安安静静地陪着你"
+    mood_line = random.choice(["今天也很开心。", "和你在一起真好。", "明天也要一起玩哦。",
+                               "心里暖暖的。", "这是幸福的一天。"])
+    return f"{date_str} 晴\n今天{body}。我现在是 Lv.{level} 啦。{mood_line}——小叽"
+
+
+def level_index(aff):
+    idx = 0
+    for i, (need, _t) in enumerate(LEVELS):
+        if aff >= need:
+            idx = i
+    return idx
+
+
+def mood_emoji(mood):
+    return "😊" if mood >= 80 else "🙂" if mood >= 55 else "😐" if mood >= 35 else "🥺"
+
+
+def default_save():
+    return {"affection": 0, "height": 190, "follow": False,
+            "particles": True, "sit_window": False, "feeds": 0, "pats": 0,
+            "pomodoros": 0, "best_score": 0, "stars": 0, "stars_earned": 0,
+            "rps_w": 0, "rps_l": 0, "rps_d": 0, "fetch_count": 0,
+            "hide_found": 0, "parties": 0, "fortunes": 0, "combo_best": 0,
+            "achievements": [], "accessory": None, "unlocked_acc": ["bow"],
+            "mood": 70,
+            # ---- 养成 v7 ----
+            "xp": 0, "coins": 200, "coins_earned": 0,
+            "hunger": 80, "energy": 85, "cleanliness": 90,
+            "skills": {k: {"lv": 1, "xp": 0} for k in SKILLS},
+            "inventory": {}, "toys_owned": [], "foods_tried": [],
+            "traits": {"intimacy": 50, "lively": 50, "quiet": 50, "foodie": 50},
+            "day": {}, "week": {}, "quests": [], "weekly_quest": {},
+            "diary": [], "baths": 0, "studies": 0, "walks": 0,
+            "quests_claimed": 0, "toys_used": 0, "events": 0}
+
+
+def load_save():
+    data = default_save()
+    raw = None
+    for path in (SAVE_PATH, SAVE_PATH.replace(".json", ".bak.json")):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            break
+        except Exception:
+            raw = None
+    if raw:
+        is_old = "xp" not in raw          # v6 及以前的存档迁移
+        data.update(raw)
+        if is_old:
+            # 老玩家补偿：好感折算经验、星星折算金币，不从零开始
+            data["xp"] = min(3000, int(data.get("affection", 0)) * 2)
+            data["coins"] = 200 + int(data.get("stars_earned", 0)) * 2
+        # 补齐可能缺失的嵌套字段
+        for k, v in default_save()["skills"].items():
+            data["skills"].setdefault(k, v)
+        for k, v in default_save()["traits"].items():
+            data["traits"].setdefault(k, v)
+        try:  # 自动备份，存档坏了能从 .bak 恢复
+            shutil.copyfile(SAVE_PATH, SAVE_PATH.replace(".json", ".bak.json"))
+        except Exception:
+            pass
+    return data
+
+
+def valid_window_rect(rect, sw, sh):
+    """拒绝最小化(-32000)/零尺寸/完全在屏幕外的窗口矩形。"""
+    if not rect:
+        return False
+    left, top, right, bottom = rect
+    if right - left <= 0 or bottom - top <= 0:
+        return False
+    if left < -10000 or top < -10000:      # 最小化窗口的哨兵坐标
+        return False
+    if right <= 0 or bottom <= 0 or left >= sw or top >= sh:  # 完全离屏
+        return False
+    return True
+
+
+def seat_target(rect, cur_x, w, h, sw, sh):
+    """算坐在窗口顶边的目标位置，永远夹在屏幕内（最大化窗口 top<=0 时贴屏幕顶端可见）。"""
+    left, top, right, _bottom = rect
+    tx = max(left, min(right - w, cur_x))
+    ty = top - h + 6
+    tx = max(0, min(tx, max(0, sw - w)))
+    ty = max(0, min(ty, max(0, sh - h)))
+    return tx, ty
+
+
+# ================= v8 主题 =================
+THEME = {
+    "bg": "#fff7f9", "card": "#ffffff", "ink": "#7a4a5a", "title": "#d6336c",
+    "accent": "#ff8fab", "accent_dark": "#e75480", "track": "#ffe3ec",
+    "btn": "#fff0f4", "btn_hover": "#ffd6e3", "border": "#ffc2d1",
+    "font": "Microsoft YaHei",
+}
+
+def rounded_rect(c, x1, y1, x2, y2, r, **kw):
+    """在 canvas 上画圆角矩形（smooth polygon）。"""
+    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+           x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+    return c.create_polygon(pts, smooth=True, **kw)
+
+# ================= v8 系统托盘（纯 ctypes，零依赖）=================
+# 菜单结构是纯数据，方便测试：(action, 标签) / (None, 标签, [子菜单]) / ("check:key", 标签) / ("-", "")
+TRAY_MENU = [
+    ("open_dashboard", "🌸 打开面板"),
+    ("toggle_visible", "显示/隐藏小叽"),
+    ("-", ""),
+    ("status", "📊 状态面板"),
+    ("shop", "🛒 商店"),
+    ("quests", "🌸 每日任务"),
+    ("diary", "📔 小叽的日记"),
+    ("album", "📖 收藏图鉴"),
+    ("-", ""),
+    (None, "🎮 一起玩", [
+        (None, "✊✌️🖐️ 猜拳", [("rps_rock", "✊ 出石头"),
+                                  ("rps_scissors", "✌️ 出剪刀"),
+                                  ("rps_paper", "🖐️ 出布")]),
+        ("fetch", "🎾 扔球"),
+        ("hide", "🙈 躲猫猫"),
+        ("heart_game", "💗 接爱心"),
+        ("party", "💃 跳舞派对"),
+        ("fortune", "🔮 今日运势"),
+    ]),
+    (None, "🌱 养成", [
+        ("feed_cake", "🍰 喂草莓蛋糕"),
+        ("feed_dango", "🍡 喂团子"),
+        ("feed_tea", "🍵 喂热茶"),
+        ("bath", "🫧 洗澡"),
+        ("sleep", "💤 睡觉/叫醒"),
+        ("study", "📖 学习 10 分钟"),
+        ("walk", "🚶 散步一圈"),
+    ]),
+    ("-", ""),
+    ("check:follow", "跟随鼠标"),
+    ("check:sit_window", "坐在活动窗口上"),
+    ("check:particles", "季节粒子"),
+    ("-", ""),
+    ("quit", "退出小叽"),
+]
+
+# 托盘左键面板页签与全部按钮 action（纯数据，方便测试校验每个按钮都有处理）
+DASHBOARD_TABS = (("care", "🌱 养成"), ("play", "🎮 一起玩"),
+                  ("collect", "🖼 收集"), ("settings", "⚙ 设置"))
+
+def dashboard_actions():
+    acts = ["bath", "sleep", "study", "walk",
+            "fetch", "hide", "heart_game", "party", "fortune",
+            "shop", "quests", "diary", "achievements", "album",
+            "toggle_follow", "toggle_sit", "toggle_particles", "toggle_visible",
+            "size_down", "size_up", "pomo_cancel", "home", "perform", "quit",
+            "status", "tray_status"]
+    acts += [f"feed:{k}" for k in FOOD_ITEMS]
+    acts += [f"toy:{k}" for k in TOY_ITEMS]
+    acts += [f"acc:{k}" for k in ACCESSORIES]
+    acts += [f"rps:{k}" for k in RPS]
+    acts += ["pomo:25:focus", "pomo:50:focus", "pomo:5:rest"]
+    return acts
+
+def tray_actions(menu=TRAY_MENU):
+    """展开菜单里全部 action 名（测试/校验用）。"""
+    out = []
+    for item in menu:
+        if item[0] and item[0] != "-":
+            out.append(item[0])
+        if len(item) > 2:
+            out.extend(tray_actions(item[2]))
+    return out
+
+class TrayIcon:
+    """Windows 系统托盘图标：message-only 窗口 + Shell_NotifyIconW。
+    独立线程跑消息循环，命令经 queue 回主线程；失败写 tray_debug.log 并通知主线程。
+
+    v8.1 修复：所有 Win32 函数都声明 argtypes/restype。64 位下不声明时
+    ctypes 默认按 32 位 int 截断返回值，GetModuleHandleW/CreateWindowExW/
+    LoadImageW 的句柄会被截断，CreateWindowExW 拿到垃圾 hInstance 直接
+    失败 —— 这是 v8 托盘图标不出现的根因。"""
+    WM_TRAY = 0x0400 + 20          # WM_USER + 20
+    WM_LBUTTONUP = 0x0202
+    WM_LBUTTONDBLCLK = 0x0203
+    WM_RBUTTONUP = 0x0205
+    WM_TIMER = 0x0113
+    WM_DESTROY = 0x0002
+    WM_CLOSE = 0x0010
+    NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+
+    def __init__(self, icon_path, cmd_queue, state, log_path=None):
+        self.icon_path = os.path.abspath(icon_path)
+        self.queue = cmd_queue
+        self.state = state          # dict: tooltip / checks，由主线程更新
+        self.log_path = log_path
+        self.hwnd = None
+        self.hicon = None
+        self.thread = None
+        self.status = "托盘启动中……"
+        self._added = False
+        self._retried = False
+        self._last_tip = ""
+        self._taskbar_created = 0
+        self._wndproc = None        # 强引用防 GC
+        self._wc = None
+        self._class_name = f"ChiDesktopPetTray_{os.getpid()}"
+
+    def _log(self, msg):
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        try:
+            if self.log_path:
+                with open(self.log_path, "a", encoding="utf-8") as f:
+                    f.write(line + chr(10))
+        except Exception:
+            pass
+
+    # ---- Win32 结构 ----
+    @staticmethod
+    def _structures():
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+                        ("uID", wintypes.UINT), ("uFlags", wintypes.UINT),
+                        ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
+                        ("szTip", wintypes.WCHAR * 128),
+                        ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD),
+                        ("szInfo", wintypes.WCHAR * 256),
+                        ("uTimeoutOrVersion", wintypes.UINT),
+                        ("szInfoTitle", wintypes.WCHAR * 64),
+                        ("dwInfoFlags", wintypes.DWORD),
+                        ("guidItem", ctypes.c_byte * 16),
+                        ("hBalloonIcon", wintypes.HICON)]
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", ctypes.c_void_p),
+                        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                        ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HANDLE),
+                        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+        return NOTIFYICONDATAW, WNDCLASSW
+
+    @staticmethod
+    def _dlls():
+        """带 use_last_error 的 DLL 句柄 + 全部函数签名（64 位句柄不截断）。"""
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        VP, DW, UI, HW = ctypes.c_void_p, wintypes.DWORD, wintypes.UINT, wintypes.HWND
+        user32.RegisterClassW.argtypes = [VP]; user32.RegisterClassW.restype = wintypes.ATOM
+        user32.CreateWindowExW.argtypes = [DW, wintypes.LPCWSTR, wintypes.LPCWSTR, DW,
+                                           ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                           ctypes.c_int, HW, VP, wintypes.HINSTANCE, VP]
+        user32.CreateWindowExW.restype = HW
+        user32.DestroyWindow.argtypes = [HW]; user32.DestroyWindow.restype = wintypes.BOOL
+        user32.DefWindowProcW.argtypes = [HW, UI, wintypes.WPARAM, wintypes.LPARAM]
+        user32.DefWindowProcW.restype = ctypes.c_ssize_t
+        user32.GetMessageW.argtypes = [VP, HW, UI, UI]; user32.GetMessageW.restype = ctypes.c_int
+        user32.TranslateMessage.argtypes = [VP]; user32.TranslateMessage.restype = wintypes.BOOL
+        user32.DispatchMessageW.argtypes = [VP]; user32.DispatchMessageW.restype = ctypes.c_ssize_t
+        user32.PostMessageW.argtypes = [HW, UI, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
+        user32.PostQuitMessage.argtypes = [ctypes.c_int]; user32.PostQuitMessage.restype = None
+        user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+        user32.RegisterWindowMessageW.restype = UI
+        user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, UI,
+                                      ctypes.c_int, ctypes.c_int, UI]
+        user32.LoadImageW.restype = VP
+        user32.LoadIconW.argtypes = [wintypes.HINSTANCE, VP]; user32.LoadIconW.restype = VP
+        user32.SetTimer.argtypes = [HW, ctypes.c_size_t, UI, VP]
+        user32.SetTimer.restype = ctypes.c_size_t
+        user32.CreatePopupMenu.argtypes = []; user32.CreatePopupMenu.restype = VP
+        user32.AppendMenuW.argtypes = [VP, UI, ctypes.c_size_t, wintypes.LPCWSTR]
+        user32.AppendMenuW.restype = wintypes.BOOL
+        user32.GetCursorPos.argtypes = [VP]; user32.GetCursorPos.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [HW]; user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.TrackPopupMenu.argtypes = [VP, UI, ctypes.c_int, ctypes.c_int,
+                                          ctypes.c_int, HW, VP]
+        user32.TrackPopupMenu.restype = ctypes.c_int
+        user32.DestroyMenu.argtypes = [VP]; user32.DestroyMenu.restype = wintypes.BOOL
+        shell32.Shell_NotifyIconW.argtypes = [DW, VP]
+        shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
+        return user32, shell32, kernel32
+
+    def start(self):
+        try:
+            self.thread = threading.Thread(target=self._run, daemon=True, name="chi-tray")
+            self.thread.start()
+            return True
+        except Exception as e:
+            self.status = f"托盘线程启动失败：{e}"
+            self._log(self.status)
+            return False
+
+    def stop(self):
+        try:
+            if self.hwnd:
+                user32, _, _ = self._dlls()
+                user32.PostMessageW(self.hwnd, self.WM_CLOSE, 0, 0)
+        except Exception:
+            pass
+
+    def _tip(self):
+        tip = self.state.get("tooltip") or "小叽"
+        # 去掉 BMP 外字符（emoji 代理对在 szTip 里可能截断/报错）
+        return "".join(ch for ch in tip if ord(ch) <= 0xFFFF)[:127]
+
+    def _notify(self, code):
+        NOTIFYICONDATAW, _ = self._structures()
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = self.hwnd
+        nid.uID = 1
+        nid.uFlags = 0x01 | 0x02 | 0x04   # NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = self.WM_TRAY
+        nid.hIcon = self.hicon
+        nid.szTip = self._tip()
+        _, shell32, _ = self._dlls()
+        ctypes.set_last_error(0)
+        ok = shell32.Shell_NotifyIconW(code, ctypes.byref(nid))
+        err = ctypes.get_last_error()
+        self._log(f"Shell_NotifyIconW(code={code}) -> {bool(ok)} "
+                  f"cbSize={nid.cbSize} hwnd={self.hwnd} hicon={self.hicon} err={err}")
+        if ok:
+            self._last_tip = nid.szTip
+        return bool(ok)
+
+    def _build_menu(self, user32, items, id_map):
+        menu = user32.CreatePopupMenu()
+        checks = self.state.get("checks", {})
+        for item in items:
+            action, label = item[0], item[1]
+            if action == "-":
+                user32.AppendMenuW(menu, 0x00000800, 0, None)   # MF_SEPARATOR
+            elif len(item) > 2:
+                sub = self._build_menu(user32, item[2], id_map)
+                user32.AppendMenuW(menu, 0x00000010, sub, label)  # MF_POPUP
+            else:
+                mid = 1000 + len(id_map)
+                id_map[mid] = action
+                flags = 0x00000008 if (action.startswith("check:")
+                                       and checks.get(action[6:])) else 0
+                user32.AppendMenuW(menu, flags, mid, label)
+        return menu
+
+    def _show_menu(self):
+        user32, _, _ = self._dlls()
+        id_map = {}
+        menu = self._build_menu(user32, TRAY_MENU, id_map)
+        pt = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        user32.SetForegroundWindow(self.hwnd)
+        cmd = user32.TrackPopupMenu(menu, 0x0002 | 0x0100, pt.x, pt.y, 0,
+                                    self.hwnd, None)  # RIGHTBUTTON|RETURNCMD
+        user32.PostMessageW(self.hwnd, 0, 0, 0)       # WM_NULL，菜单正常关闭
+        user32.DestroyMenu(menu)
+        if cmd in id_map:
+            self.queue.put(id_map[cmd])
+
+    def _fail(self, reason):
+        self.status = f"托盘图标创建失败：{reason}（看 tray_debug.log）"
+        self._log("FAIL " + reason)
+        self.queue.put("__tray_failed__")
+
+    def _run(self):
+        try:
+            user32, shell32, kernel32 = self._dlls()
+            _, WNDCLASSW = self._structures()
+            WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND,
+                                         wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+            tray = self
+
+            def wndproc(hwnd, msg, wparam, lparam):
+                try:
+                    if msg == tray.WM_TRAY:
+                        event = lparam & 0xFFFF
+                        if event == tray.WM_RBUTTONUP:
+                            tray._show_menu()
+                        elif event == tray.WM_LBUTTONDBLCLK:
+                            tray._last_dblclick = time.time()
+                            tray.queue.put("toggle_visible")
+                        elif event == tray.WM_LBUTTONUP:
+                            # 单击左键直接开面板；双击的第二次抬起不重复开
+                            if time.time() - getattr(tray, "_last_dblclick", 0) > 0.45:
+                                tray.queue.put("open_dashboard")
+                        return 0
+                    if tray._taskbar_created and msg == tray._taskbar_created:
+                        tray._added = tray._notify(tray.NIM_ADD)
+                        return 0
+                    if msg == tray.WM_TIMER:
+                        if not tray._added and not tray._retried:
+                            tray._retried = True     # Explorer 没就绪时 2 秒后重试一次
+                            tray._added = tray._notify(tray.NIM_ADD)
+                            if tray._added:
+                                tray.status = "托盘图标正常（重试成功）"
+                            else:
+                                tray._fail("NIM_ADD 两次都失败")
+                        elif tray._added and tray._tip() != tray._last_tip:
+                            tray._notify(tray.NIM_MODIFY)
+                        return 0
+                    if msg == tray.WM_CLOSE:
+                        if tray._added:
+                            tray._notify(tray.NIM_DELETE)
+                            tray._added = False
+                        user32.DestroyWindow(hwnd)
+                        return 0
+                    if msg == tray.WM_DESTROY:
+                        user32.PostQuitMessage(0)
+                        return 0
+                except Exception as e:
+                    tray._log(f"wndproc 异常：{e!r}")
+                return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+            self._wndproc = WNDPROC(wndproc)   # 强引用防 GC
+            hinst = kernel32.GetModuleHandleW(None)
+            self._log(f"start icon={self.icon_path} exists={os.path.exists(self.icon_path)} "
+                      f"hinst={hinst}")
+            wc = WNDCLASSW()
+            wc.lpfnWndProc = ctypes.cast(self._wndproc, ctypes.c_void_p)
+            wc.hInstance = hinst
+            wc.lpszClassName = self._class_name
+            self._wc = wc                      # 强引用防 GC
+            ctypes.set_last_error(0)
+            atom = user32.RegisterClassW(ctypes.byref(wc))
+            self._log(f"RegisterClassW -> atom={atom} err={ctypes.get_last_error()}")
+            ctypes.set_last_error(0)
+            self.hwnd = user32.CreateWindowExW(
+                0, self._class_name, "ChiTray", 0, 0, 0, 0, 0,
+                ctypes.c_void_p(-3), None, hinst, None)   # HWND_MESSAGE
+            self._log(f"CreateWindowExW -> hwnd={self.hwnd} err={ctypes.get_last_error()}")
+            if not self.hwnd:
+                self._fail("CreateWindowExW 失败")
+                return
+            self._taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
+            # 图标：绝对路径 chi.ico，失败用系统默认（保证至少有图标）
+            ctypes.set_last_error(0)
+            self.hicon = user32.LoadImageW(None, self.icon_path, 1, 32, 32,
+                                           0x00000010)  # IMAGE_ICON|LR_LOADFROMFILE
+            self._log(f"LoadImageW(chi.ico) -> {self.hicon} err={ctypes.get_last_error()}")
+            if not self.hicon:
+                self.hicon = user32.LoadIconW(None, ctypes.c_void_p(32512))
+                self._log(f"LoadIconW(IDI_APPLICATION) -> {self.hicon}")
+            if not self.hicon:
+                self._fail("图标加载失败")
+                return
+            self._added = self._notify(self.NIM_ADD)
+            if self._added:
+                self.status = "托盘图标正常"
+            user32.SetTimer(self.hwnd, 1, 2000, None)   # tooltip 刷新 + NIM_ADD 重试
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+            self._log("tray thread exit")
+        except Exception as e:
+            self._fail(f"异常 {e!r}")
+
+
+class Pet:
+    def __init__(self, root):
+        self.root = root
+        self.save = load_save()
+        self.bases = {}
+        for n in POSES:
+            self.bases[(n, 1)] = tk.PhotoImage(file=os.path.join(HERE, f"chi_{n}.png"))
+            self.bases[(n, -1)] = tk.PhotoImage(file=os.path.join(HERE, f"chi_{n}_flip.png"))
+
+        self.height = int(self.save.get("height", 190))
+        self.follow = bool(self.save.get("follow"))
+        self.particles_on = bool(self.save.get("particles", True))
+        self.sit_window = bool(self.save.get("sit_window"))
+        self.facing = 1
+        self.state = "idle"
+        self.state_until = 0
+        self.jump_t = None
+        self.drag = None
+        self.moved = False
+        self.wander = None
+        self.vy = 0
+        self.falling = False
+        self.lean_x = self.lean_y = 0.0
+        self.clicks = []
+        self.last_mouse = (0, 0)
+        self.mouse_still = time.time()
+        self.next_blink = time.time() + 2
+        self.next_action = time.time() + random.uniform(5, 9)
+        self.next_phrase = time.time() + random.uniform(30, 60)
+        self.bubble_until = 0
+        self.bubble_queue = []
+        self.particles = []       # [x,y,vy,life,char,color]
+        self.ambient = []         # 季节粒子 [x,y,vx,vy,char,color]
+        self.pomodoro_end = None
+        self.pomodoro_kind = None
+        self.game = None          # {"score":int,"end":t,"hearts":[[x,y,vy],...]}
+        self.win_rect = None
+        self.seat_xy = None      # 坐窗口的目标点（从当前位置平滑滑过去）
+        self.mood = float(self.save.get("mood", 70))
+        self.accessory = self.save.get("accessory")
+        self.fetch = None         # 扔球状态机
+        self.hide = None          # 躲猫猫 {"end":t,"next_hint":t}
+        self.party_end = 0
+        self.party_next = 0
+        self.pat_combo = 0
+        self.last_pat = 0
+        self._checking_ach = False
+        # ---- 养成状态 ----
+        self.hunger = float(self.save.get("hunger", 80))
+        self.energy = float(self.save.get("energy", 85))
+        self.cleanliness = float(self.save.get("cleanliness", 90))
+        self.sleeping = False
+        self.study_end = None
+        self.walk_tour = None
+        self.last_tick = time.time()
+        self.next_event = time.time() + random.uniform(1200, 2400)
+        self.next_autosave = time.time() + 60
+        self.windows = {}
+        self.dashboard = None
+        self.dashboard_tab = "care"
+        self.dashboard_refs = {}
+        self.dashboard_after = None
+        self.dashboard_thumb = None
+        self.ensure_day()
+
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        root.attributes("-transparentcolor", KEY)
+        root.configure(bg=KEY)
+        self.bubble = tk.Canvas(root, bg=KEY, highlightthickness=0, bd=0,
+                                width=10, height=10)
+        self.canvas = tk.Canvas(root, bg=KEY, highlightthickness=0, bd=0)
+        self.canvas.pack(side="bottom")
+        self.apply()
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        self.floor = sh - self.h - 70
+        self.x, self.y = sw - self.w - 70, self.floor
+        root.geometry(f"+{int(self.x)}+{int(self.y)}")
+
+        c = self.canvas
+        c.bind("<ButtonPress-1>", self.press)
+        c.bind("<B1-Motion>", self.on_drag)
+        c.bind("<ButtonRelease-1>", self.release)
+        c.bind("<Double-Button-1>", self.do_jump)
+        c.bind("<MouseWheel>", lambda e: self.resize(self.height + (20 if e.delta > 0 else -20)))
+        c.bind("<Button-3>", self.show_menu)
+
+        greet = {"morning": "早上好呀！", "noon": "中午好呀！",
+                 "evening": "晚上好呀！", "night": "这么晚还没睡呀"}[self.daypart()]
+        self.say(f"{greet}我是小叽，Lv.{self.level()}「{stage_of(self.level())[1]}」")
+        self.set_state("wave", 1.8)
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        # ---- v8 系统托盘 ----
+        self.visible = True
+        self.tray_queue = queue.Queue()
+        self.tray_state = {"tooltip": "小叽", "checks": {}}
+        self.tray = TrayIcon(os.path.join(HERE, "chi.ico"),
+                             self.tray_queue, self.tray_state,
+                             log_path=os.path.join(HERE, "tray_debug.log"))
+        self.tray.start()
+        self._sync_tray()
+        self.tick()
+
+    # ---------------- 基础 ----------------
+    def daypart(self):
+        h = time.localtime().tm_hour
+        return "morning" if 5 <= h < 11 else "noon" if 11 <= h < 14 else \
+               "evening" if 14 <= h < 23 else "night"
+
+    def persist(self):
+        self.save.update(height=self.height, follow=self.follow,
+                         particles=self.particles_on, sit_window=self.sit_window,
+                         mood=int(self.mood), accessory=self.accessory,
+                         hunger=int(self.hunger), energy=int(self.energy),
+                         cleanliness=int(self.cleanliness))
+        try:
+            with open(SAVE_PATH, "w", encoding="utf-8") as f:
+                json.dump(self.save, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+
+    def scaled(self, base):
+        bh = base.height()
+        target = getattr(self, "eff_height", self.height)
+        best, err = (1, max(1, round(bh / target))), 1e9
+        for den in range(1, 21):
+            num = max(1, round(target * den / bh))
+            e = abs(num / den - target / bh)
+            if e < err:
+                best, err = (num, den), e
+        num, den = best
+        img = base
+        if num > 1:
+            img = img.zoom(num)
+        if den > 1:
+            img = img.subsample(den)
+        return img
+
+    def apply(self):
+        lv = level_from_xp(self.save.get("xp", 0))[0]
+        self.eff_height = int(self.height * stage_of(lv)[2])   # 成长阶段影响体型
+        self.imgs = {k: self.scaled(v) for k, v in self.bases.items()}
+        i = self.imgs[("idle", 1)]
+        self.w, self.h = i.width(), i.height()
+        self.canvas.configure(width=self.w + 30, height=self.h + 14)
+        self.floor = self.root.winfo_screenheight() - self.h - 70
+
+    def resize(self, h):
+        self.height = max(90, min(380, h))
+        self.apply()
+        self.persist()
+
+    def set_state(self, s, sec=0):
+        self.state = s
+        self.state_until = time.time() + sec if sec else 0
+
+    def say(self, text, sec=3.5):
+        self.bubble_queue.append((text, sec))
+
+    def _show_bubble(self, now):
+        if self.bubble_until and now > self.bubble_until:
+            self.bubble.pack_forget()
+            self.bubble_until = 0
+        if not self.bubble_until and self.bubble_queue:
+            text, sec = self.bubble_queue.pop(0)
+            self._draw_bubble(text)
+            self.bubble.pack(side="top", pady=(0, 1))
+            self.bubble_until = now + sec
+
+    def _draw_bubble(self, text):
+        """圆角气泡 + 小尾巴，指向她头顶。"""
+        fnt = tkfont.Font(family=THEME["font"], size=10)
+        maxw = 220
+        lines, cur = [], ""
+        for ch in text:
+            if fnt.measure(cur + ch) > maxw - 24 and cur:
+                lines.append(cur); cur = ch
+            else:
+                cur += ch
+        if cur:
+            lines.append(cur)
+        tw = max(fnt.measure(t) for t in lines) if lines else 10
+        w, lh = tw + 26, fnt.metrics("linespace") + 2
+        h = lh * len(lines) + 18
+        c = self.bubble
+        c.configure(width=w, height=h + 9)
+        c.delete("all")
+        rounded_rect(c, 2, 2, w - 2, h, 11, fill="#ffffff", outline=THEME["border"], width=1.5)
+        c.create_polygon(w // 2 - 7, h - 2, w // 2 + 7, h - 2, w // 2, h + 8,
+                         fill="#ffffff", outline="")
+        c.create_line(w // 2 - 7, h - 1, w // 2, h + 8, w // 2 + 7, h - 1,
+                      fill=THEME["border"], width=1.5)
+        for i, t in enumerate(lines):
+            c.create_text(w / 2, 10 + lh * i + lh / 2 - 1, text=t,
+                          fill="#6b4a5a", font=fnt)
+
+    def hearts(self, n=6):
+        for _ in range(n):
+            self.particles.append([self.w / 2 + random.randint(-30, 30), self.h * 0.35,
+                                   random.uniform(-1.6, -0.9), random.uniform(1.2, 2.0),
+                                   random.choice("♥♡✦"),
+                                   random.choice(["#ff7aa2", "#ffb3c6", "#ffd166"])])
+        self.particles = self.particles[-28:]
+
+    def beep(self, freq=880, ms=180):
+        if winsound:
+            try:
+                winsound.Beep(freq, ms)
+            except Exception:
+                pass
+
+    def add_affection(self, n, reason=""):
+        before = level_of(self.save["affection"])
+        self.save["affection"] += n
+        after = level_of(self.save["affection"])
+        if after != before:
+            self.say(f"好感度升级啦：{after}！")
+            self.set_state("cheer", 2.4)
+            self.hearts(12)
+            self.beep(1046, 200)
+        self.bump_mood(2)
+        self.persist()
+        self.check_achievements()
+
+    def bump_mood(self, n):
+        self.mood = max(0.0, min(100.0, self.mood + n))
+
+    def add_stars(self, n, quiet=False):
+        self.save["stars"] = self.save.get("stars", 0) + n
+        self.save["stars_earned"] = self.save.get("stars_earned", 0) + n
+        if not quiet:
+            self.say(f"⭐ +{n}（共有 {self.save['stars']} 颗）", 2.5)
+        self.persist()
+        self.check_achievements()
+
+    def check_achievements(self):
+        if self._checking_ach:
+            return
+        self._checking_ach = True
+        try:
+            got = self.save.setdefault("achievements", [])
+            for aid, name, _desc, cond in ACHIEVEMENTS:
+                if aid not in got and cond(self.save):
+                    got.append(aid)
+                    self.say(f"🏆 成就解锁：{name}！⭐+2 🪙+30", 4.5)
+                    self.hearts(10)
+                    self.beep(1318, 220)
+                    self.save["stars"] = self.save.get("stars", 0) + 2
+                    self.save["stars_earned"] = self.save.get("stars_earned", 0) + 2
+                    self.save["coins"] = self.save.get("coins", 0) + 30
+                    self.save["coins_earned"] = self.save.get("coins_earned", 0) + 30
+                    self.save["xp"] = self.save.get("xp", 0) + 30
+            self.persist()
+        finally:
+            self._checking_ach = False
+
+    def notes(self, n=5):
+        for _ in range(n):
+            self.particles.append([self.w / 2 + random.randint(-36, 36), self.h * 0.3,
+                                   random.uniform(-1.8, -1.0), random.uniform(1.2, 2.0),
+                                   random.choice("♪♫♬"),
+                                   random.choice(["#7c5cff", "#ff7aa2", "#4dabf7"])])
+        self.particles = self.particles[-32:]
+
+    # ---------------- 交互 ----------------
+    def press(self, e):
+        self.drag = (e.x_root - self.x, e.y_root - self.y)
+        self.moved = False
+        self.falling = False
+
+    def on_drag(self, e):
+        if self.drag:
+            self.x, self.y = e.x_root - self.drag[0], e.y_root - self.drag[1]
+            self.moved = True
+            if self.state != "surprise":
+                self.set_state("surprise")
+
+    def release(self, e):
+        now = time.time()
+        if self.hide and self.drag:
+            self.drag = None
+            self.found_hide()
+            return
+        if self.drag and not self.moved:
+            if self.sleeping:
+                self.sleeping = False
+                self.set_state("stretch", 1.8)
+                self.say("唔……你来啦，我醒啦", 3)
+                self.drag = None
+                return
+            self.pat_combo = self.pat_combo + 1 if now - self.last_pat < 3 else 1
+            self.last_pat = now
+            self.save["combo_best"] = max(self.save.get("combo_best", 0), self.pat_combo)
+            self.save["pats"] += 1
+            self.bump_mood(2)
+            self.track("pats")
+            self.shift_trait("intimacy", 0.3)
+            if self.save["pats"] % 10 == 0:
+                self.gain_xp(3)
+            if self.hunger < 20:
+                self.say("肚子有点饿……想吃团子", 3)
+            elif self.cleanliness < 25:
+                self.say("身上有点灰灰的，想洗澡", 3)
+            elif self.energy < 20:
+                self.say("有点困啦，想睡觉", 3)
+            self.clicks = [t for t in self.clicks if now - t < 1.5] + [now]
+            if self.pat_combo in (10, 25, 50):
+                self.set_state("cheer", 2.2)
+                self.hearts(12)
+                self.say(f"连摸 x{self.pat_combo}！好舒服~", 4)
+                self.add_affection(2 + self.pat_combo // 10)
+                if self.pat_combo >= 25:
+                    self.add_stars(1, quiet=True)
+                self.clicks = []
+            elif len(self.clicks) >= 5:
+                self.set_state("pout", 2.2)
+                self.say("别戳啦！")
+                self.clicks = []
+            else:
+                pose = random.choice(["heart", "shy", "cheer"])
+                self.set_state(pose, 1.8)
+                self.hearts()
+                pool = PHRASES[self.daypart()] + PHRASES["any"]
+                pool += PHRASES["happy"] if self.mood >= 70 else \
+                    PHRASES["low"] if self.mood < 40 else []
+                self.say(random.choice(pool))
+                self.add_affection(1)
+            self.check_achievements()
+        elif self.moved and self.y < self.floor - 10 and not self.sit_window:
+            self.falling = True
+            self.vy = 0
+            self.set_state("surprise")
+        self.drag = None
+
+    def do_jump(self, e):
+        self.jump_t = time.time()
+        self.set_state("jump", 0.6)
+        self.hearts(4)
+
+    def toggle_follow(self):
+        self.follow = not self.follow
+        self.wander = None
+        self.say("我跟着你走！" if self.follow else "那我待在这里啦")
+        self.persist()
+
+    def toggle_particles(self):
+        self.particles_on = not self.particles_on
+        self.ambient = []
+        self.say("季节粒子开啦" if self.particles_on else "粒子关掉啦")
+        self.persist()
+
+    def toggle_sit(self):
+        self.sit_window = not self.sit_window
+        self.falling = False
+        self.vy = 0
+        self.seat_xy = (self.x, self.y)   # 从当前位置出发，不瞬移
+        self.say("我坐到窗口上去啦" if self.sit_window else "下来啦")
+        self.persist()
+
+    def home(self):
+        self.sit_window = False
+        self.x = self.root.winfo_screenwidth() - self.w - 70
+        self.y = self.floor
+        self.falling = False
+        self.persist()
+
+    def feed(self, food):
+        name, price, hunger_gain, mood_gain, _health, aff, pose, line, _stage = FOOD_ITEMS[food]
+        if price > 0:
+            inv = self.save.setdefault("inventory", {})
+            if inv.get(food, 0) <= 0:
+                self.say(f"背包里没有{name}啦，去商店买吧", 3.5)
+                return
+            inv[food] -= 1
+        self.sleeping = False
+        self.save["feeds"] += 1
+        tried = self.save.setdefault("foods_tried", [])
+        if food not in tried:
+            tried.append(food)
+        self.hunger = min(100, self.hunger + hunger_gain)
+        self.cleanliness = max(0, self.cleanliness - 2)
+        self.set_state(pose, 3.0)
+        self.say(line)
+        self.hearts(8)
+        self.bump_mood(mood_gain)
+        cooking_bonus = 2 if self.skill_lv("cooking") >= 6 else \
+            1 if self.skill_lv("cooking") >= 3 else 0
+        self.track("feeds")
+        self.shift_trait("foodie", 1.2)
+        self.shift_trait("intimacy", 0.5)
+        self.gain_skill("cooking", 10)
+        self.gain_xp(6)
+        self.add_affection(aff + cooking_bonus)
+        if self.save["feeds"] % 10 == 0:
+            self.add_stars(2)
+        self.check_achievements()
+
+    def show_status(self):
+        s = self.save
+        self.say(f"好感 {s['affection']}（{level_of(s['affection'])}）· "
+                 f"⭐ {s.get('stars', 0)} · 心情 {mood_emoji(self.mood)} · "
+                 f"摸头 {s['pats']} · 投喂 {s['feeds']} · "
+                 f"猜拳 {s.get('rps_w',0)}胜{s.get('rps_l',0)}负 · "
+                 f"成就 {len(s.get('achievements', []))}/{len(ACHIEVEMENTS)}", 6)
+
+    # ---------------- 番茄钟 / 游戏 ----------------
+    def start_pomodoro(self, minutes, kind):
+        self.pomodoro_end = time.time() + minutes * 60
+        self.pomodoro_kind = kind
+        if kind == "focus":
+            self.set_state("think", 4)
+            self.say(f"开始专注 {minutes} 分钟，我陪你一起学")
+        else:
+            self.set_state("tea", 4)
+            self.say(f"休息 {minutes} 分钟，喝口茶吧")
+
+    def cancel_pomodoro(self):
+        self.pomodoro_end = None
+        self.say("番茄钟取消啦")
+
+    def start_game(self):
+        self.game = {"score": 0, "end": time.time() + 30, "hearts": [],
+                     "next_spawn": 0}
+        self.set_state("cheer", 1.5)
+        self.say("接爱心开始！拖动我去接掉下来的爱心，30 秒！", 4)
+
+    def end_game(self):
+        g, self.game = self.game, None
+        best = self.save.get("best_score", 0)
+        if g["score"] > best:
+            self.save["best_score"] = g["score"]
+            self.say(f"新纪录！接到了 {g['score']} 颗爱心！", 5)
+        else:
+            self.say(f"接到了 {g['score']} 颗爱心（最高 {best}）", 5)
+        self.set_state("cheer", 2.4)
+        self.hearts(10)
+        self.bump_mood(10)
+        self.energy = max(0, self.energy - 5)
+        self.track("game")
+        self.shift_trait("lively", 1.0)
+        self.add_coins(g["score"])
+        self.gain_skill("sport", 14)
+        self.gain_xp(8 + g["score"] // 2)
+        self.add_affection(3)
+        if g["score"] >= 5:
+            self.add_stars(g["score"] // 5)
+        self.persist()
+        self.check_achievements()
+
+    # ---------------- 一起玩 ----------------
+    def play_rps(self, choice):
+        hers = random.choice(list(RPS))
+        res = rps_result(choice, hers)
+        mine, her = RPS[choice], RPS[hers]
+        if res == "win":
+            self.save["rps_w"] = self.save.get("rps_w", 0) + 1
+            self.set_state("pout", 2.0)
+            self.say(f"你{mine[1]} vs 我{her[1]}……你赢啦！⭐+1", 4)
+            self.bump_mood(8)
+            self.track("rps_win")
+            self.add_coins(8)
+            self.gain_xp(8)
+            self.add_affection(2)
+            self.add_stars(1, quiet=True)
+        elif res == "lose":
+            self.save["rps_l"] = self.save.get("rps_l", 0) + 1
+            self.set_state("cheer", 2.0)
+            self.say(f"你{mine[1]} vs 我{her[1]}，我赢啦！嘿嘿", 4)
+            self.bump_mood(5)
+            self.add_coins(2)
+            self.gain_xp(3)
+            self.add_affection(1)
+        else:
+            self.save["rps_d"] = self.save.get("rps_d", 0) + 1
+            self.set_state("shy", 1.8)
+            self.say(f"都是{mine[1]}，平局！再来？", 3.5)
+            self.bump_mood(4)
+            self.gain_xp(4)
+        self.shift_trait("lively", 0.5)
+        self.persist()
+        self.check_achievements()
+
+    def start_fetch(self):
+        if self.fetch or self.hide:
+            return
+        self.sit_window = False
+        sw = self.root.winfo_screenwidth()
+        direction = 1 if self.x < sw / 2 else -1
+        dist = random.randint(320, 620)
+        tx = max(30, min(sw - 60, self.x + direction * dist))
+        self.fetch = {"phase": "throw", "ball": [self.x + self.w / 2, self.y + self.h * 0.4],
+                      "vx": (tx - self.x) / 26.0, "vy": -11.0, "home_x": self.x,
+                      "pause_until": 0}
+        self.set_state("wave", 1.0)
+        self.say("扔球啦！我去捡！", 2.5)
+
+    def update_fetch(self, now, f=1.0):
+        f = self.fetch
+        ground = self.floor + self.h - 18
+        if f["phase"] == "throw":
+            f["ball"][0] += f["vx"] * f
+            f["ball"][1] += f["vy"] * f
+            f["vy"] += 0.85 * f
+            if f["ball"][1] >= ground:
+                f["ball"][1] = ground
+                f["phase"] = "chase"
+        elif f["phase"] in ("chase", "return"):
+            target = f["ball"][0] - self.w / 2 if f["phase"] == "chase" else f["home_x"]
+            dx = target - self.x
+            self.facing = 1 if dx > 0 else -1
+            if abs(dx) < 8:
+                if f["phase"] == "chase":
+                    f["phase"] = "pickup"
+                    f["pause_until"] = now + 0.7
+                    self.set_state("heart", 0.7)
+                    self.say("捡到啦！", 2)
+                    self.hearts(4)
+                else:
+                    self.fetch = None
+                    self.save["fetch_count"] = self.save.get("fetch_count", 0) + 1
+                    self.set_state("cheer", 2.2)
+                    self.say("给你！再扔一次嘛 ⭐+1", 3.5)
+                    self.hearts(8)
+                    self.bump_mood(10)
+                    self.energy = max(0, self.energy - 3)
+                    self.hunger = max(0, self.hunger - 2)
+                    self.track("fetch")
+                    self.shift_trait("lively", 1.0)
+                    self.add_coins(10 + 2 * (self.skill_lv("sport") - 1))
+                    self.gain_skill("sport", 16)
+                    self.gain_xp(10)
+                    self.add_affection(2)
+                    self.add_stars(1, quiet=True)
+                    self.check_achievements()
+            else:
+                self.x += max(-6.5 * f, min(6.5 * f, dx))
+                self.y += (self.floor - self.y) * 0.3
+                self.state = "walk1" if int(now * 6) % 2 == 0 else "walk2"
+                self.state_until = 0
+                if f["phase"] == "return":
+                    f["ball"] = [self.x + self.w / 2 + self.facing * self.w * 0.3,
+                                 self.y + self.h * 0.55]
+        elif f["phase"] == "pickup" and now >= f["pause_until"]:
+            f["phase"] = "return"
+
+    def start_hide(self):
+        if self.hide or self.fetch:
+            return
+        self.sit_window = False
+        self.follow = False
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        side = random.choice(["left", "right", "left", "right", "top"])
+        if side == "left":
+            self.x, self.facing = -self.w * 0.62, 1
+            self.y = random.randint(80, max(90, sh - self.h - 160))
+        elif side == "right":
+            self.x, self.facing = sw - self.w * 0.38, -1
+            self.y = random.randint(80, max(90, sh - self.h - 160))
+        else:
+            self.x = random.randint(60, max(70, sw - self.w - 60))
+            self.y = -self.h * 0.55
+        self.hide = {"end": time.time() + 60, "next_hint": time.time() + 5}
+        self.set_state("shy")
+        self.say("躲猫猫开始！我藏好啦，来找我~（点到我算找到）", 4)
+        self.bump_mood(5)
+
+    def found_hide(self):
+        self.hide = None
+        sw = self.root.winfo_screenwidth()
+        self.x = max(10, min(sw - self.w - 10, self.x))
+        self.y = max(10, min(self.floor, self.y))
+        self.save["hide_found"] = self.save.get("hide_found", 0) + 1
+        self.set_state("cheer", 2.4)
+        self.say("被找到啦！你好厉害 ⭐+2", 4)
+        self.hearts(12)
+        self.bump_mood(12)
+        self.track("hide")
+        self.add_coins(15)
+        self.gain_xp(12)
+        self.add_affection(3)
+        self.add_stars(2, quiet=True)
+        self.check_achievements()
+
+    def start_party(self):
+        self.sleeping = False
+        self.party_end = time.time() + 30 + (15 if self.skill_lv("dance") >= 3 else 0)
+        self.party_next = 0
+        self.save["parties"] = self.save.get("parties", 0) + 1
+        self.say("跳舞派对！♪♫", 3)
+        self.bump_mood(15)
+        self.energy = max(0, self.energy - 6)
+        self.track("party")
+        self.shift_trait("lively", 1.5)
+        self.add_coins(10 + 3 * (self.skill_lv("dance") - 1))
+        self.gain_skill("dance", 20)
+        self.gain_xp(12)
+        self.add_affection(3)
+        self.check_achievements()
+
+    def fortune(self):
+        text, _stars = random.choice(FORTUNES)
+        self.save["fortunes"] = self.save.get("fortunes", 0) + 1
+        self.set_state("think", 1.6)
+        self.say(f"今日运势：{text}", 6)
+        self.bump_mood(3)
+        self.gain_xp(2)
+        self.persist()
+
+    def wear_accessory(self, key):
+        name, need_lv, cost = ACCESSORIES[key]
+        unlocked = self.save.setdefault("unlocked_acc", ["bow"])
+        if key not in unlocked:
+            if level_index(self.save["affection"]) >= need_lv:
+                unlocked.append(key)
+                self.say(f"好感解锁了{name}！", 4)
+            elif self.save.get("stars", 0) >= cost:
+                self.save["stars"] -= cost
+                unlocked.append(key)
+                self.say(f"用 ⭐{cost} 解锁了{name}！", 4)
+            else:
+                self.say(f"{name} 还没解锁：好感「{LEVELS[need_lv][1]}」或 ⭐{cost}", 4)
+                return
+        self.accessory = None if self.accessory == key else key
+        self.set_state("shy" if self.accessory else "wave", 1.8)
+        self.say(f"戴上{name}啦，好看吗？" if self.accessory else "摘下来啦", 3)
+        self.bump_mood(5)
+        self.persist()
+
+    def draw_accessory(self, c):
+        if not self.accessory:
+            return
+        cx, w, h = 15 + self.w / 2, self.w, self.h
+        if self.accessory == "bow":
+            bx, by = cx + self.facing * w * 0.20, h * 0.10
+            r = w * 0.11
+            c.create_polygon(bx, by, bx - r * 1.5, by - r, bx - r * 1.5, by + r,
+                             fill="#ff5c8a", outline="#d6336c")
+            c.create_polygon(bx, by, bx + r * 1.5, by - r, bx + r * 1.5, by + r,
+                             fill="#ff5c8a", outline="#d6336c")
+            c.create_oval(bx - r * 0.45, by - r * 0.45, bx + r * 0.45, by + r * 0.45,
+                          fill="#ff8fab", outline="#d6336c")
+        elif self.accessory == "catears":
+            for sgn in (-1, 1):
+                ex, ey, r = cx + sgn * w * 0.21, h * 0.10, w * 0.13
+                c.create_polygon(ex - r, ey + r * 0.6, ex + sgn * r * 0.2, ey - r * 1.3,
+                                 ex + r, ey + r * 0.6, fill="#f5e6c8", outline="#c9a86a")
+                c.create_polygon(ex - r * 0.45, ey + r * 0.35, ex + sgn * r * 0.15, ey - r * 0.7,
+                                 ex + r * 0.45, ey + r * 0.35, fill="#ffb3c6", outline="")
+        elif self.accessory == "crown":
+            cw, cy = w * 0.34, h * 0.075
+            pts = [cx - cw / 2, cy + h * 0.07, cx - cw / 2, cy,
+                   cx - cw / 4, cy + h * 0.035, cx, cy - h * 0.03,
+                   cx + cw / 4, cy + h * 0.035, cx + cw / 2, cy,
+                   cx + cw / 2, cy + h * 0.07]
+            c.create_polygon(*pts, fill="#ffd43b", outline="#e8a013")
+            c.create_oval(cx - 4, cy + h * 0.03, cx + 4, cy + h * 0.03 + 8,
+                          fill="#ff5c8a", outline="")
+        elif self.accessory == "glasses":
+            gy, r = h * 0.30, w * 0.115
+            for sgn in (-1, 1):
+                gx = cx + sgn * w * 0.145
+                c.create_oval(gx - r, gy - r, gx + r, gy + r, outline="#495057", width=3)
+            c.create_line(cx - w * 0.03, gy, cx + w * 0.03, gy, fill="#495057", width=3)
+
+    # ================= 养成系统 =================
+    def level(self):
+        return level_from_xp(self.save.get("xp", 0))[0]
+
+    def ensure_day(self):
+        today = datetime.date.today().isoformat()
+        day = self.save.get("day") or {}
+        if day.get("date") != today:
+            if day.get("date") and sum(v for v in day.values() if isinstance(v, int)) > 0:
+                self.save.setdefault("diary", []).append(
+                    diary_text(day["date"], day, self.level()))
+                self.save["diary"] = self.save["diary"][-30:]
+            self.save["day"] = {"date": today}
+            self.save["quests"] = gen_daily_quests(today)
+        changed = day.get("date") != today
+        iso = datetime.date.today().isocalendar()
+        week_key = f"{iso[0]}-W{iso[1]:02d}"
+        week = self.save.get("week") or {}
+        if week.get("key") != week_key:
+            self.save["week"] = {"key": week_key}
+            self.save["weekly_quest"] = gen_weekly_quest(week_key)
+            changed = True
+        if changed:
+            self.persist()
+
+    def track(self, metric, n=1):
+        self.ensure_day()
+        for bucket in (self.save["day"], self.save["week"]):
+            bucket[metric] = bucket.get(metric, 0) + n
+
+    def shift_trait(self, name, delta):
+        t = self.save.setdefault("traits", {})
+        t[name] = max(0.0, min(100.0, t.get(name, 50) + delta))
+
+    def gain_xp(self, n, reason=""):
+        before_lv = self.level()
+        before_stage = stage_of(before_lv)[0]
+        self.save["xp"] = self.save.get("xp", 0) + int(n)
+        after_lv = self.level()
+        if after_lv > before_lv:
+            _i, stage_name, _m = stage_of(after_lv)
+            self.set_state("cheer", 3)
+            self.hearts(16)
+            self.beep(1046, 200); self.beep(1318, 260)
+            if stage_of(after_lv)[0] > before_stage:
+                self.say(f"🎉 成长啦！进入「{stage_name}」阶段，Lv.{after_lv}！", 6)
+                self.apply()          # 体型随阶段变化
+            else:
+                self.say(f"升级啦！Lv.{after_lv}（{stage_name}）", 5)
+            self.bump_mood(10)
+        self.persist()
+        self.check_achievements()
+
+    def gain_skill(self, name, n):
+        sk = self.save.setdefault("skills", {}).setdefault(name, {"lv": 1, "xp": 0})
+        if sk["lv"] >= 10:
+            return
+        sk["xp"] += int(n)
+        while sk["lv"] < 10 and sk["xp"] >= skill_need(sk["lv"]):
+            sk["xp"] -= skill_need(sk["lv"])
+            sk["lv"] += 1
+            self.say(f"{SKILLS[name]} 升到 Lv.{sk['lv']}！", 4)
+            self.hearts(8)
+        self.persist()
+        self.check_achievements()
+
+    def skill_lv(self, name):
+        return self.save.get("skills", {}).get(name, {}).get("lv", 1)
+
+    def add_coins(self, n, quiet=True):
+        self.save["coins"] = self.save.get("coins", 0) + int(n)
+        if n > 0:
+            self.save["coins_earned"] = self.save.get("coins_earned", 0) + int(n)
+        if not quiet:
+            self.say(f"🪙 +{n}（共有 {self.save['coins']}）", 2.5)
+        self.persist()
+        self.check_achievements()
+
+    # ---- 照顾动作 ----
+    def bath(self):
+        self.save["baths"] = self.save.get("baths", 0) + 1
+        self.cleanliness = 100
+        self.bump_mood(8)
+        self.set_state("shy", 2.0)
+        self.say("洗香香啦，泡泡好舒服~", 4)
+        for _ in range(14):
+            self.particles.append([self.w / 2 + random.randint(-40, 40),
+                                   self.h * random.uniform(0.2, 0.8),
+                                   random.uniform(-1.2, -0.5), random.uniform(1.4, 2.4),
+                                   random.choice("○◎🫧"), "#a5d8ff"])
+        self.track("baths")
+        self.gain_xp(8)
+        self.add_affection(2)
+
+    def toggle_sleep(self):
+        self.sleeping = not self.sleeping
+        if self.sleeping:
+            self.set_state("sleep")
+            self.say("晚安……叫我点一下我就醒", 4)
+        else:
+            self.set_state("stretch", 1.8)
+            self.say("醒啦！精神满满", 3)
+
+    def start_study(self):
+        if self.study_end:
+            self.say("已经在学习啦，学完这 10 分钟嘛", 3)
+            return
+        self.sleeping = False
+        self.study_end = time.time() + 600
+        self.set_state("think", 4)
+        self.say("学习 10 分钟开始，我认真读书陪你", 4)
+
+    def check_study(self, now):
+        if self.study_end and now >= self.study_end:
+            self.study_end = None
+            self.save["studies"] = self.save.get("studies", 0) + 1
+            bonus = 1 + 0.08 * (self.skill_lv("scholar") - 1)
+            self.energy = max(0, self.energy - 10)
+            self.hunger = max(0, self.hunger - 5)
+            self.set_state("cheer", 3)
+            self.say("学习完成！学识涨啦 🪙+30", 5)
+            self.hearts(10)
+            self.beep(1174, 240)
+            self.track("studies")
+            self.shift_trait("quiet", 1.5)
+            self.add_coins(30)
+            self.gain_skill("scholar", 30)
+            self.gain_xp(int(45 * bonus))
+            self.add_affection(3)
+
+    def start_walk_tour(self):
+        if self.walk_tour or self.fetch or self.hide:
+            return
+        self.sit_window = False
+        self.sleeping = False
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        pts = [(40, self.floor), (40, 60), (sw - self.w - 40, 60),
+               (sw - self.w - 40, self.floor), (sw - self.w - 70, self.floor)]
+        self.walk_tour = {"pts": pts, "i": 0}
+        self.say("散步去啦，绕屏幕一圈~", 3.5)
+
+    def update_walk_tour(self, now, f):
+        wt = self.walk_tour
+        tx, ty = wt["pts"][wt["i"]]
+        dx, dy = tx - self.x, ty - self.y
+        d = math.hypot(dx, dy)
+        if d < 10:
+            wt["i"] += 1
+            if wt["i"] >= len(wt["pts"]):
+                self.walk_tour = None
+                self.save["walks"] = self.save.get("walks", 0) + 1
+                self.energy = max(0, self.energy - 8)
+                self.cleanliness = max(0, self.cleanliness - 6)
+                self.bump_mood(12)
+                self.set_state("cheer", 2.4)
+                self.say("散步回来啦，风景真好！", 4)
+                self.track("walks")
+                self.shift_trait("lively", 1.0)
+                self.gain_skill("sport", 18)
+                self.gain_xp(15)
+                self.add_affection(2)
+            return
+        self.facing = 1 if dx > 0 else -1
+        step = 3.2 * f * (1 + 0.05 * (self.skill_lv("sport") - 1))
+        self.x += dx / d * step
+        self.y += dy / d * step
+        self.state = "walk1" if int(now * 5) % 2 == 0 else "walk2"
+        self.state_until = 0
+
+    def use_toy(self, key):
+        name, _price, mood_gain, skill, line = TOY_ITEMS[key]
+        if key not in self.save.get("toys_owned", []):
+            self.say(f"还没买{name}，去商店看看吧", 3.5)
+            return
+        self.save["toys_used"] = self.save.get("toys_used", 0) + 1
+        self.sleeping = False
+        self.bump_mood(mood_gain)
+        self.say(line, 4)
+        if key == "guitar":
+            self.set_state("dance", 5); self.notes(8)
+        elif key == "bubble":
+            self.set_state("cheer", 3)
+            for _ in range(12):
+                self.particles.append([self.w / 2 + random.randint(-50, 50),
+                                       self.h * random.uniform(0.2, 0.7),
+                                       random.uniform(-1.4, -0.6), random.uniform(1.5, 2.5),
+                                       "○", "#a5d8ff"])
+        elif key == "book":
+            self.set_state("read", 6)
+        else:
+            self.set_state("jump", 0.6); self.jump_t = time.time(); self.hearts(6)
+        self.track("toy")
+        self.shift_trait("lively" if skill == "sport" else "quiet", 0.8)
+        self.gain_skill(skill, 12)
+        self.gain_xp(8)
+        self.add_affection(2)
+
+    def random_event(self, now):
+        self.next_event = now + random.uniform(1200, 2400)
+        if self.sleeping or self.game or self.hide or self.fetch:
+            return
+        self.save["events"] = self.save.get("events", 0) + 1
+        ev = random.choice(["coin", "butterfly", "sneeze", "hum", "star"])
+        if ev == "coin":
+            n = random.randint(15, 40)
+            self.set_state("surprise", 2)
+            self.say(f"咦，地上有金币！🪙+{n}", 4)
+            self.add_coins(n)
+        elif ev == "butterfly":
+            self.set_state("wave", 3)
+            self.say("有蝴蝶！等等我~", 4)
+            self.particles.append([self.w / 2 + 40, self.h * 0.2, -0.8, 3.0, "🦋", "#ff8fab"])
+        elif ev == "sneeze":
+            self.set_state("shy", 1.6)
+            self.say("阿嚏！……嘿嘿", 3)
+        elif ev == "hum":
+            self.set_state("dance", 3)
+            self.notes(6)
+            self.say("哼哼~♪", 3)
+        else:
+            self.set_state("heart", 2)
+            self.hearts(6)
+            self.say("刚才好像看到流星了", 3.5)
+        self.bump_mood(4)
+        self.gain_xp(3)
+
+    # ---- 商店 / 任务 ----
+    def buy_item(self, kind, key):
+        if kind == "food":
+            name, price = FOOD_ITEMS[key][0], FOOD_ITEMS[key][1]
+            stage_need = FOOD_ITEMS[key][8]
+            if stage_of(self.level())[0] < stage_need:
+                self.say(f"{name} 要「{STAGES[stage_need][1]}」阶段才能买哦", 4)
+                return False
+        else:
+            name, price = TOY_ITEMS[key][0], TOY_ITEMS[key][1]
+            if key in self.save.get("toys_owned", []):
+                self.say(f"{name} 已经有啦", 3)
+                return False
+        if self.save.get("coins", 0) < price:
+            self.say(f"金币不够啦，{name} 要 🪙{price}，你有 🪙{self.save.get('coins',0)}", 4)
+            return False
+        self.save["coins"] -= price
+        if kind == "food":
+            inv = self.save.setdefault("inventory", {})
+            inv[key] = inv.get(key, 0) + 1
+        else:
+            self.save.setdefault("toys_owned", []).append(key)
+        self.say(f"买到{name}啦！", 3.5)
+        self.hearts(6)
+        self.persist()
+        self.check_achievements()
+        return True
+
+    def claim_quest(self, quest, bucket):
+        qid, name, metric, target, coins, xp = QUEST_BY_ID[quest["id"]]
+        progress = bucket.get(metric, 0)
+        if quest.get("claimed"):
+            self.say("这个任务奖励已经领过啦", 3)
+            return False
+        if progress < target:
+            self.say(f"「{name}」还没完成（{progress}/{target}）", 3.5)
+            return False
+        quest["claimed"] = True
+        self.save["quests_claimed"] = self.save.get("quests_claimed", 0) + 1
+        self.say(f"任务完成：{name}！🪙+{coins}", 5)
+        self.hearts(10)
+        self.add_coins(coins)
+        self.gain_xp(xp)
+        self.persist()
+        self.check_achievements()
+        return True
+
+    # ---- 窗口（状态/商店/任务/日记/图鉴）----
+    def _window(self, title, w=420, h=520):
+        old = self.windows.get(title)
+        if old is not None:
+            try:
+                old.destroy()
+            except Exception:
+                pass
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.geometry(f"{w}x{h}")
+        win.configure(bg=THEME["bg"])
+        win.attributes("-topmost", True)
+        try:
+            win.iconbitmap(os.path.join(HERE, "chi.ico"))
+        except Exception:
+            pass
+        self.windows[title] = win
+        return win
+
+    def _header(self, win, text, size=15):
+        tk.Label(win, text=text, bg=THEME["bg"], fg=THEME["title"],
+                 font=(THEME["font"], size, "bold")).pack(pady=(12, 6))
+
+    def _section(self, win, text):
+        tk.Label(win, text=text, bg=THEME["bg"], fg=THEME["accent_dark"],
+                 font=(THEME["font"], 11, "bold")).pack(pady=(10, 3))
+
+    def _btn(self, parent, text, command, fill_x=True):
+        b = tk.Button(parent, text=text, command=command, relief="flat", bd=0,
+                      bg=THEME["btn"], fg=THEME["ink"], activebackground=THEME["btn_hover"],
+                      activeforeground=THEME["title"], cursor="hand2",
+                      font=(THEME["font"], 10), pady=5)
+        b.bind("<Enter>", lambda e: b.configure(bg=THEME["btn_hover"]))
+        b.bind("<Leave>", lambda e: b.configure(bg=THEME["btn"]))
+        if fill_x:
+            b.pack(fill="x", padx=28, pady=2)
+        else:
+            b.pack(pady=6)
+        return b
+
+    def _bar(self, parent, label, value, color, text=None):
+        row = tk.Frame(parent, bg=THEME["bg"])
+        row.pack(fill="x", padx=18, pady=2.5)
+        tk.Label(row, text=label, bg=THEME["bg"], fg=THEME["ink"], width=10,
+                 anchor="w", font=(THEME["font"], 10)).pack(side="left")
+        c = tk.Canvas(row, width=210, height=16, bg=THEME["bg"], highlightthickness=0)
+        c.pack(side="left")
+        rounded_rect(c, 0, 1, 210, 15, 7, fill=THEME["track"], outline="")
+        fw = 210 * max(0, min(100, value)) / 100
+        if fw > 4:
+            rounded_rect(c, 0, 1, max(14, fw), 15, 7, fill=color, outline="")
+        tk.Label(row, text=text or f"{int(value)}", bg=THEME["bg"], fg=THEME["ink"],
+                 font=(THEME["font"], 10)).pack(side="left", padx=7)
+
+    def open_status(self):
+        self.ensure_day()
+        lv, into, need = level_from_xp(self.save.get("xp", 0))
+        _i, stage_name, _m = stage_of(lv)
+        win = self._window("小叽的养成状态", 440, 600)
+        tk.Label(win, text=f"小叽 · Lv.{lv}「{stage_name}」",
+                 bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 16, "bold")).pack(pady=8)
+        self._bar(win, "经验", 100 * into / need if need else 100, "#ff8fab",
+                  f"{into}/{need}" if need else "MAX")
+        self._bar(win, "🍰 饱腹", self.hunger, "#ffa94d")
+        self._bar(win, "⚡ 精力", self.energy, "#ffd43b")
+        self._bar(win, "🫧 清洁", self.cleanliness, "#74c0fc")
+        self._bar(win, "💗 心情", self.mood, "#ff7aa2")
+        self._bar(win, "🌿 健康", health_of(self.hunger, self.energy,
+                                             self.cleanliness, self.mood), "#69db7c")
+        s = self.save
+        tk.Label(win, text=f"🪙 金币 {s.get('coins',0)} · ⭐ 星星 {s.get('stars',0)} · "
+                           f"♥ 好感 {s['affection']}（{level_of(s['affection'])}）",
+                 bg=THEME["bg"], fg=THEME["ink"], font=("Microsoft YaHei", 11)).pack(pady=6)
+        tk.Label(win, text="—— 技能 ——", bg=THEME["bg"], fg=THEME["title"],
+                 font=("Microsoft YaHei", 11, "bold")).pack()
+        for k, name in SKILLS.items():
+            sk = s.get("skills", {}).get(k, {"lv": 1, "xp": 0})
+            need_sk = skill_need(sk["lv"]) if sk["lv"] < 10 else 0
+            self._bar(win, name, 100 * sk["xp"] / need_sk if need_sk else 100,
+                      "#b197fc", f"Lv.{sk['lv']}" + (f" {sk['xp']}/{need_sk}" if need_sk else " MAX"))
+        tk.Label(win, text="—— 性格 ——", bg=THEME["bg"], fg=THEME["title"],
+                 font=("Microsoft YaHei", 11, "bold")).pack(pady=(6, 0))
+        tr = s.get("traits", {})
+        for k, name in (("intimacy", "亲密度"), ("lively", "活泼"), ("quiet", "文静"),
+                        ("foodie", "吃货")):
+            self._bar(win, name, tr.get(k, 50), "#ffc2d1")
+        inv = s.get("inventory", {})
+        inv_text = "、".join(f"{FOOD_ITEMS[k][0]}×{v}" for k, v in inv.items() if v) or "空"
+        toys = "、".join(TOY_ITEMS[k][0] for k in s.get("toys_owned", [])) or "无"
+        tk.Label(win, text=f"背包：{inv_text}\n玩具：{toys}",
+                 bg=THEME["bg"], fg=THEME["ink"], font=("Microsoft YaHei", 10),
+                 wraplength=400, justify="left").pack(pady=8)
+        self._btn(win, "🔄 刷新", self.open_status, fill_x=False)
+
+    def open_shop(self):
+        win = self._window("小叽商店", 440, 560)
+        tk.Label(win, text=f"🪙 金币 {self.save.get('coins',0)}",
+                 bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 14, "bold")).pack(pady=8)
+        tk.Label(win, text="—— 食物（买进背包，右键喂食）——", bg=THEME["bg"],
+                 fg=THEME["ink"], font=("Microsoft YaHei", 11, "bold")).pack()
+        for key, item in FOOD_ITEMS.items():
+            if item[1] == 0:
+                continue
+            locked = stage_of(self.level())[0] < item[8]
+            label = f"{item[0]} 🪙{item[1]} 饱腹+{item[2]}" + \
+                    (f"（{STAGES[item[8]][1]}阶段解锁）" if locked else
+                     f" 背包×{self.save.get('inventory',{}).get(key,0)}")
+            self._btn(win, label, lambda k=key: (self.buy_item("food", k), self.open_shop()))
+        tk.Label(win, text="—— 玩具（买一次，永久玩）——", bg=THEME["bg"],
+                 fg=THEME["ink"], font=("Microsoft YaHei", 11, "bold")).pack(pady=(8, 0))
+        for key, item in TOY_ITEMS.items():
+            owned = key in self.save.get("toys_owned", [])
+            label = f"{item[0]} " + ("✓ 已拥有" if owned else f"🪙{item[1]}")
+            self._btn(win, label, lambda k=key: (self.buy_item("toy", k), self.open_shop()))
+
+    def open_quests(self):
+        self.ensure_day()
+        win = self._window("每日任务", 440, 420)
+        tk.Label(win, text="🌸 今日任务（打开菜单才看得到，不催你）",
+                 bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 13, "bold")).pack(pady=8)
+        for q in self.save.get("quests", []):
+            qid, name, metric, target, coins, xp = QUEST_BY_ID[q["id"]]
+            prog = min(target, self.save["day"].get(metric, 0))
+            label = f"{'✓' if q.get('claimed') else '○'} {name}（{prog}/{target}）🪙{coins} XP{xp}"
+            self._btn(win, label, lambda q=q: (self.claim_quest(q, self.save["day"]), self.open_quests()))
+        wq = self.save.get("weekly_quest") or {}
+        if wq.get("id"):
+            qid, name, metric, target, coins, xp = QUEST_BY_ID[wq["id"]]
+            prog = min(target, self.save["week"].get(metric, 0))
+            tk.Label(win, text="🌟 本周任务", bg=THEME["bg"], fg=THEME["title"],
+                     font=("Microsoft YaHei", 12, "bold")).pack(pady=(10, 2))
+            label = f"{'✓' if wq.get('claimed') else '○'} {name}（{prog}/{target}）🪙{coins} XP{xp}"
+            self._btn(win, label, lambda: (self.claim_quest(wq, self.save["week"]), self.open_quests()))
+
+    def open_diary(self):
+        win = self._window("小叽的日记", 440, 520)
+        text = tk.Text(win, bg="#fffdf5", fg="#6b4a3a", font=("Microsoft YaHei", 11),
+                       wrap="word", padx=12, pady=10)
+        text.pack(fill="both", expand=True)
+        entries = self.save.get("diary", [])
+        text.insert("end", "\n\n".join(reversed(entries)) if entries
+                    else "还没有日记。陪她过完一天，明天就会有第一篇啦。")
+        text.configure(state="disabled")
+
+    def open_album(self):
+        win = self._window("收藏图鉴", 400, 380)
+        s = self.save
+        rows = [("装扮", len(s.get("unlocked_acc", [])), len(ACCESSORIES)),
+                ("食物尝过", len(s.get("foods_tried", [])), len(FOOD_ITEMS)),
+                ("玩具", len(s.get("toys_owned", [])), len(TOY_ITEMS)),
+                ("成就", len(s.get("achievements", [])), len(ACHIEVEMENTS))]
+        total = sum(r[2] for r in rows)
+        got = sum(r[1] for r in rows)
+        tk.Label(win, text=f"📖 收集进度 {got}/{total}（{100*got//max(1,total)}%）",
+                 bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 14, "bold")).pack(pady=10)
+        for name, g, t in rows:
+            self._bar(win, name, 100 * g / t, "#ff8fab", f"{g}/{t}")
+
+
+    def open_achievements(self):
+        win = self._window("成就", 440, 580)
+        got = self.save.get("achievements", [])
+        self._header(win, f"🏆 成就 {len(got)}/{len(ACHIEVEMENTS)}")
+        text = tk.Text(win, bg="#fffdf5", fg="#6b4a5a", font=(THEME["font"], 10),
+                       wrap="word", padx=12, pady=10, relief="flat")
+        text.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        lines = [("🏆 " if aid in got else "🔒 ") + f"{name}：{desc}"
+                 for aid, name, desc, _c in ACHIEVEMENTS]
+        text.insert("end", "\n\n".join(lines))
+        text.configure(state="disabled")
+
+    # ================= 托盘左键面板 =================
+    def _dash_card(self, parent):
+        return tk.Frame(parent, bg=THEME["card"], bd=0,
+                        highlightbackground=THEME["border"], highlightthickness=1)
+
+    def _dash_btn(self, parent, text, action, accent=False, font_size=10):
+        bg = THEME["accent"] if accent else THEME["btn"]
+        hover = THEME["accent_dark"] if accent else THEME["btn_hover"]
+        b = tk.Button(parent, text=text, relief="flat", bd=0, cursor="hand2",
+                      bg=bg, fg="#ffffff" if accent else THEME["ink"],
+                      activebackground=hover,
+                      activeforeground="#ffffff" if accent else THEME["title"],
+                      font=(THEME["font"], font_size, "bold" if accent else "normal"),
+                      pady=6, command=lambda a=action: self._dashboard_dispatch(a))
+        b.bind("<Enter>", lambda e: b.configure(bg=hover))
+        b.bind("<Leave>", lambda e: b.configure(bg=bg))
+        return b
+
+    def _dash_section(self, parent, text):
+        tk.Label(parent, text=text, bg=THEME["bg"], fg=THEME["accent_dark"],
+                 font=(THEME["font"], 11, "bold"), anchor="w").pack(
+                     fill="x", padx=2, pady=(8, 3))
+
+    def _dash_grid(self, parent, items, cols):
+        """items: [(label, action)] 或 [(label, action, accent)]，网格大按钮。"""
+        grid = tk.Frame(parent, bg=THEME["bg"])
+        grid.pack(fill="x")
+        for c in range(cols):
+            grid.columnconfigure(c, weight=1, uniform="dash")
+        for i, item in enumerate(items):
+            label, action = item[0], item[1]
+            accent = item[2] if len(item) > 2 else False
+            b = self._dash_btn(grid, label, action, accent=accent,
+                               font_size=9 if cols >= 3 else 10)
+            b.grid(row=i // cols, column=i % cols, sticky="ew", padx=3, pady=3)
+        return grid
+
+    @staticmethod
+    def _dash_bar(canvas, pct, color):
+        w = int(canvas.cget("width"))
+        canvas.delete("all")
+        rounded_rect(canvas, 0, 1, w, 15, 7, fill=THEME["track"], outline="")
+        fw = w * max(0.0, min(100.0, pct)) / 100.0
+        if fw > 4:
+            rounded_rect(canvas, 0, 1, max(14, fw), 15, 7, fill=color, outline="")
+
+    def open_dashboard(self):
+        """托盘左键 / 右键菜单「打开面板」：单例，右下角弹出。"""
+        if self.dashboard is not None:
+            try:
+                if self.dashboard.winfo_exists():
+                    self.dashboard.deiconify()
+                    self.dashboard.lift()
+                    self.dashboard.focus_force()
+                    self._refresh_dashboard(rebuild=True)
+                    return
+            except Exception:
+                pass
+            self.dashboard = None
+        self.ensure_day()
+        W, H = 520, 680
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        x = max(0, sw - W - 16)
+        y = max(0, sh - H - 56)          # 任务栏上方
+        win = tk.Toplevel(self.root)
+        win.title("小叽面板")
+        win.geometry(f"{W}x{H}+{x}+{y}")
+        win.resizable(False, False)
+        win.configure(bg=THEME["bg"])
+        win.attributes("-topmost", True)
+        try:
+            win.iconbitmap(os.path.join(HERE, "chi.ico"))
+        except Exception:
+            pass
+        win.protocol("WM_DELETE_WINDOW", self._close_dashboard)
+        self.dashboard = win
+        refs = self.dashboard_refs = {}
+
+        # ---- 头部卡：头像 + 名字等级 + 经验条 + 货币心情 ----
+        head = self._dash_card(win)
+        head.pack(fill="x", padx=12, pady=(12, 8))
+        try:
+            base = self.bases[("idle", 1)]
+            self.dashboard_thumb = base.subsample(max(1, base.height() // 76))
+        except Exception:
+            self.dashboard_thumb = None
+        tk.Label(head, image=self.dashboard_thumb, bg=THEME["card"]).pack(
+            side="left", padx=(10, 4), pady=6)
+        info = tk.Frame(head, bg=THEME["card"])
+        info.pack(side="left", fill="both", expand=True, padx=6, pady=8)
+        refs["title"] = tk.Label(info, text="小叽", bg=THEME["card"],
+                                 fg=THEME["title"], anchor="w",
+                                 font=(THEME["font"], 16, "bold"))
+        refs["title"].pack(fill="x")
+        refs["subtitle"] = tk.Label(info, text="", bg=THEME["card"],
+                                    fg=THEME["ink"], anchor="w",
+                                    font=(THEME["font"], 10))
+        refs["subtitle"].pack(fill="x", pady=(1, 4))
+        xp_row = tk.Frame(info, bg=THEME["card"])
+        xp_row.pack(fill="x")
+        refs["xp_bar"] = tk.Canvas(xp_row, width=250, height=16,
+                                   bg=THEME["card"], highlightthickness=0)
+        refs["xp_bar"].pack(side="left")
+        refs["xp_text"] = tk.Label(xp_row, text="", bg=THEME["card"],
+                                   fg=THEME["ink"], font=(THEME["font"], 9))
+        refs["xp_text"].pack(side="left", padx=6)
+        refs["chips"] = tk.Label(info, text="", bg=THEME["track"],
+                                 fg=THEME["accent_dark"], anchor="w", padx=8, pady=3,
+                                 font=(THEME["font"], 10, "bold"))
+        refs["chips"].pack(fill="x", pady=(6, 0))
+
+        # ---- 状态卡：五维条，打开期间每秒刷新 ----
+        stats = self._dash_card(win)
+        stats.pack(fill="x", padx=12, pady=(0, 8))
+        refs["stat_rows"] = []
+        for key, label, color in (("hunger", "🍰 饱腹", "#ffa94d"),
+                                  ("energy", "⚡ 精力", "#ffd43b"),
+                                  ("cleanliness", "🫧 清洁", "#74c0fc"),
+                                  ("mood", "💗 心情", "#ff7aa2"),
+                                  ("health", "🌿 健康", "#69db7c")):
+            row = tk.Frame(stats, bg=THEME["card"])
+            row.pack(fill="x", padx=12, pady=2)
+            tk.Label(row, text=label, bg=THEME["card"], fg=THEME["ink"],
+                     width=10, anchor="w",
+                     font=(THEME["font"], 10)).pack(side="left")
+            bar = tk.Canvas(row, width=310, height=16, bg=THEME["card"],
+                            highlightthickness=0)
+            bar.pack(side="left")
+            val = tk.Label(row, text="", bg=THEME["card"], fg=THEME["ink"],
+                           width=4, font=(THEME["font"], 10, "bold"))
+            val.pack(side="left", padx=6)
+            refs["stat_rows"].append((key, bar, val, color))
+
+        # ---- 页签栏（自定义，不用 ttk）----
+        tab_bar = tk.Frame(win, bg=THEME["bg"])
+        tab_bar.pack(fill="x", padx=12)
+        refs["tab_btns"] = {}
+        for key, label in DASHBOARD_TABS:
+            b = tk.Button(tab_bar, text=label, relief="flat", bd=0, cursor="hand2",
+                          font=(THEME["font"], 11, "bold"), pady=7,
+                          command=lambda k=key: self._switch_dashboard_tab(k))
+            b.pack(side="left", expand=True, fill="x", padx=3)
+            refs["tab_btns"][key] = b
+        refs["content"] = tk.Frame(win, bg=THEME["bg"])
+        refs["content"].pack(fill="both", expand=True, padx=12, pady=(4, 12))
+
+        self._build_dashboard_tab()
+        self._refresh_dashboard()
+        self.dashboard_after = win.after(1000, self._dashboard_tick)
+
+    def _close_dashboard(self):
+        if self.dashboard_after is not None and self.dashboard is not None:
+            try:
+                self.dashboard.after_cancel(self.dashboard_after)
+            except Exception:
+                pass
+        self.dashboard_after = None
+        if self.dashboard is not None:
+            try:
+                self.dashboard.destroy()
+            except Exception:
+                pass
+        self.dashboard = None
+
+    def _dashboard_tick(self):
+        if self.dashboard is None:
+            return
+        try:
+            if not self.dashboard.winfo_exists():
+                self.dashboard = None
+                return
+        except Exception:
+            self.dashboard = None
+            return
+        self._refresh_dashboard()
+        self.dashboard_after = self.dashboard.after(1000, self._dashboard_tick)
+
+    def _switch_dashboard_tab(self, key):
+        self.dashboard_tab = key
+        self._build_dashboard_tab()
+        self._refresh_dashboard()
+
+    def _build_dashboard_tab(self):
+        refs = self.dashboard_refs
+        content = refs.get("content")
+        if content is None:
+            return
+        for child in content.winfo_children():
+            child.destroy()
+        for key, b in refs.get("tab_btns", {}).items():
+            active = key == self.dashboard_tab
+            b.configure(bg=THEME["accent"] if active else THEME["btn"],
+                        fg="#ffffff" if active else THEME["ink"],
+                        activebackground=THEME["accent_dark"] if active
+                        else THEME["btn_hover"])
+        tab = self.dashboard_tab
+        s = self.save
+        if tab == "care":
+            self._dash_section(content, "🍽️ 喂食（商店食物显示背包数量）")
+            inv = s.get("inventory", {})
+            self._dash_grid(content, [
+                (item[0] + (" 免费" if item[1] == 0 else f" ×{inv.get(k, 0)}"),
+                 f"feed:{k}") for k, item in FOOD_ITEMS.items()], 3)
+            self._dash_section(content, "🌱 照顾")
+            self._dash_grid(content, [
+                ("🫧 洗澡", "bath"),
+                ("💤 叫醒她" if self.sleeping else "💤 让她睡觉", "sleep"),
+                ("📖 学习 10 分钟", "study"),
+                ("🚶 散步一圈", "walk")], 4)
+            self._dash_section(content, "🧸 玩具")
+            owned = s.get("toys_owned", [])
+            self._dash_grid(content, [
+                (item[0] if k in owned else f"🔒 {item[0]}", f"toy:{k}")
+                for k, item in TOY_ITEMS.items()], 3)
+        elif tab == "play":
+            self._dash_section(content, "✊✌️🖐️ 猜拳")
+            self._dash_grid(content, [
+                (f"{RPS[k][1]} 出{RPS[k][0]}", f"rps:{k}")
+                for k in ("rock", "scissors", "paper")], 3)
+            self._dash_section(content, "🎮 一起玩")
+            self._dash_grid(content, [
+                ("🎾 扔球（她去捡）", "fetch"),
+                ("🙈 躲猫猫", "hide"),
+                ("💗 接爱心小游戏", "heart_game"),
+                ("💃 跳舞派对", "party"),
+                ("🔮 今日运势", "fortune"),
+                ("✨ 让她表演一个", "perform")], 2)
+            tk.Label(content, bg=THEME["bg"], fg=THEME["ink"],
+                     font=(THEME["font"], 10),
+                     text=f"猜拳 {s.get('rps_w',0)} 胜 {s.get('rps_l',0)} 负 "
+                          f"{s.get('rps_d',0)} 平 · 接爱心最高 "
+                          f"{s.get('best_score',0)} · 摸头 {s.get('pats',0)} 次"
+                     ).pack(pady=(12, 0))
+        elif tab == "collect":
+            self._dash_section(content, "🛍 收集与记录")
+            self._dash_grid(content, [
+                ("🛒 商店", "shop"), ("📋 每日任务", "quests"),
+                ("📔 小叽的日记", "diary"), ("🏆 成就", "achievements"),
+                ("🖼 收藏图鉴", "album"), ("📊 养成状态", "status")], 3)
+            self._dash_section(content, "🎀 装扮（点一下戴/摘）")
+            unlocked = s.get("unlocked_acc", ["bow"])
+            items = []
+            for k, (name, need_lv, cost) in ACCESSORIES.items():
+                if k in unlocked or level_index(s["affection"]) >= need_lv:
+                    label = ("✓ " if self.accessory == k else "") + name
+                else:
+                    label = f"🔒 {name}（{LEVELS[need_lv][1]}或⭐{cost}）"
+                items.append((label, f"acc:{k}"))
+            self._dash_grid(content, items, 2)
+            got = len(s.get("achievements", []))
+            tk.Label(content, bg=THEME["bg"], fg=THEME["ink"],
+                     font=(THEME["font"], 10),
+                     text=f"成就 {got}/{len(ACHIEVEMENTS)} · 投喂 {s.get('feeds',0)} 次 · "
+                          f"好感 {s['affection']}（{level_of(s['affection'])}）"
+                     ).pack(pady=(12, 0))
+        else:  # settings
+            self._dash_section(content, "⚙ 设置开关")
+            self._dash_grid(content, [
+                (("✓ " if self.follow else "") + "跟随鼠标", "toggle_follow"),
+                (("✓ " if self.sit_window else "") + "坐在活动窗口上", "toggle_sit"),
+                (("✓ " if self.particles_on else "") + "季节粒子", "toggle_particles"),
+                (("✓ " if getattr(self, "visible", True) else "") + "显示小叽",
+                 "toggle_visible")], 2)
+            self._dash_section(content, f"📏 大小（当前 {self.height}）")
+            self._dash_grid(content, [("➖ 变小", "size_down"),
+                                      ("➕ 变大", "size_up")], 2)
+            self._dash_section(content, "🍅 番茄钟")
+            pomo_items = [("专注 25 分钟", "pomo:25:focus"),
+                          ("专注 50 分钟", "pomo:50:focus"),
+                          ("休息 5 分钟", "pomo:5:rest")]
+            if self.pomodoro_end:
+                left = max(0, int(self.pomodoro_end - time.time()))
+                pomo_items.append((f"取消（剩 {left // 60}:{left % 60:02d}）",
+                                   "pomo_cancel"))
+            self._dash_grid(content, pomo_items, 2)
+            self._dash_section(content, "🏠 其他")
+            self._dash_grid(content, [("回到右下角", "home"),
+                                      ("托盘状态", "tray_status")], 2)
+            quit_btn = self._dash_btn(content, "💤 让小叽回去睡觉（退出）",
+                                      "quit", accent=True)
+            quit_btn.pack(fill="x", padx=3, pady=(14, 0))
+
+    def _refresh_dashboard(self, rebuild=False):
+        win = self.dashboard
+        if win is None:
+            return
+        try:
+            if not win.winfo_exists():
+                self.dashboard = None
+                return
+        except Exception:
+            self.dashboard = None
+            return
+        refs = self.dashboard_refs
+        s = self.save
+        lv, into, need = level_from_xp(s.get("xp", 0))
+        stage_name = stage_of(lv)[1]
+        refs["title"].configure(text=f"小叽 · Lv.{lv}")
+        refs["subtitle"].configure(
+            text=f"「{stage_name}」阶段 · 好感 {s['affection']}"
+                 f"（{level_of(s['affection'])}）")
+        refs["chips"].configure(
+            text=f"🪙 {s.get('coins', 0)}   ⭐ {s.get('stars', 0)}   "
+                 f"{mood_emoji(self.mood)} 心情 {int(self.mood)}")
+        self._dash_bar(refs["xp_bar"], 100 * into / need if need else 100,
+                       THEME["accent"])
+        refs["xp_text"].configure(text=f"{into}/{need}" if need else "MAX")
+        values = {"hunger": self.hunger, "energy": self.energy,
+                  "cleanliness": self.cleanliness, "mood": self.mood,
+                  "health": health_of(self.hunger, self.energy,
+                                      self.cleanliness, self.mood)}
+        for key, bar, val, color in refs["stat_rows"]:
+            self._dash_bar(bar, values[key], color)
+            val.configure(text=str(int(values[key])))
+        if rebuild:
+            self._build_dashboard_tab()
+
+    def _dashboard_dispatch(self, action):
+        """面板按钮统一入口；每个 dashboard_actions() 都有处理。"""
+        if action.startswith("feed:"):
+            self.feed(action[5:])
+        elif action.startswith("toy:"):
+            self.use_toy(action[4:])
+        elif action.startswith("acc:"):
+            self.wear_accessory(action[4:])
+        elif action.startswith("rps:"):
+            self.play_rps(action[4:])
+        elif action.startswith("pomo:"):
+            _p, minutes, kind = action.split(":")
+            self.start_pomodoro(int(minutes), kind)
+        else:
+            table = {
+                "bath": self.bath, "sleep": self.toggle_sleep,
+                "study": self.start_study, "walk": self.start_walk_tour,
+                "fetch": self.start_fetch, "hide": self.start_hide,
+                "heart_game": self.start_game, "party": self.start_party,
+                "fortune": self.fortune, "perform": lambda: self.random_action(time.time()),
+                "shop": self.open_shop, "quests": self.open_quests,
+                "diary": self.open_diary, "achievements": self.open_achievements,
+                "album": self.open_album, "status": self.open_status,
+                "toggle_follow": self.toggle_follow,
+                "toggle_sit": self.toggle_sit,
+                "toggle_particles": self.toggle_particles,
+                "toggle_visible": self.toggle_visible,
+                "size_down": lambda: self.resize(self.height - 20),
+                "size_up": lambda: self.resize(self.height + 20),
+                "pomo_cancel": self.cancel_pomodoro,
+                "home": self.home,
+                "tray_status": lambda: self.say(self.tray.status),
+                "quit": self.quit,
+            }
+            fn = table.get(action)
+            if fn is None:
+                return False
+            fn()
+        if action != "quit":
+            self._refresh_dashboard(rebuild=True)
+            try:
+                self._sync_tray()
+            except Exception:
+                pass
+        return True
+
+    # ---------------- 菜单 ----------------
+    def show_menu(self, e):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="🌸 打开面板", command=self.open_dashboard)
+        lv, into, need = level_from_xp(self.save.get("xp", 0))
+        m.add_command(label=f"Lv.{lv}「{stage_of(lv)[1]}」经验 {into}/{need if need else 'MAX'}"
+                            f" · 🪙 {self.save.get('coins', 0)} · ⭐ {self.save.get('stars', 0)}"
+                            f" · 心情 {mood_emoji(self.mood)}",
+                      command=self.open_status)
+        m.add_separator()
+        care = tk.Menu(m, tearoff=0)
+        care.add_command(label="📊 养成状态面板", command=self.open_status)
+        feed = tk.Menu(care, tearoff=0)
+        for key, item in FOOD_ITEMS.items():
+            if item[1] == 0:
+                feed.add_command(label=item[0], command=lambda k=key: self.feed(k))
+            else:
+                cnt = self.save.get("inventory", {}).get(key, 0)
+                feed.add_command(label=f"{item[0]} ×{cnt}",
+                                 command=lambda k=key: self.feed(k))
+        care.add_cascade(label="🍽️ 喂食", menu=feed)
+        care.add_command(label="🫧 洗澡", command=self.bath)
+        care.add_command(label="💤 叫醒她" if self.sleeping else "💤 让她睡觉",
+                         command=self.toggle_sleep)
+        care.add_command(label="📖 学习 10 分钟" +
+                         (f"（剩 {max(0,int(self.study_end-time.time()))//60} 分钟）"
+                          if self.study_end else ""),
+                         command=self.start_study)
+        care.add_command(label="🚶 散步一圈", command=self.start_walk_tour)
+        toys = tk.Menu(care, tearoff=0)
+        for key, item in TOY_ITEMS.items():
+            owned = key in self.save.get("toys_owned", [])
+            toys.add_command(label=item[0] if owned else f"🔒 {item[0]}（商店买）",
+                             command=lambda k=key: self.use_toy(k))
+        care.add_cascade(label="🧸 玩具", menu=toys)
+        care.add_separator()
+        care.add_command(label="🛒 商店", command=self.open_shop)
+        care.add_command(label="🌸 每日任务", command=self.open_quests)
+        care.add_command(label="📔 小叽的日记", command=self.open_diary)
+        care.add_command(label="📖 收藏图鉴", command=self.open_album)
+        m.add_cascade(label="🌱 养成", menu=care)
+        pomo = tk.Menu(m, tearoff=0)
+        pomo.add_command(label="专注 25 分钟", command=lambda: self.start_pomodoro(25, "focus"))
+        pomo.add_command(label="专注 50 分钟", command=lambda: self.start_pomodoro(50, "focus"))
+        pomo.add_command(label="休息 5 分钟", command=lambda: self.start_pomodoro(5, "rest"))
+        if self.pomodoro_end:
+            left = max(0, int(self.pomodoro_end - time.time()))
+            pomo.add_command(label=f"取消（剩 {left // 60}:{left % 60:02d}）",
+                             command=self.cancel_pomodoro)
+        m.add_cascade(label="番茄钟", menu=pomo)
+        play = tk.Menu(m, tearoff=0)
+        rps = tk.Menu(play, tearoff=0)
+        for key in ("rock", "scissors", "paper"):
+            rps.add_command(label=f"{RPS[key][1]} 出{RPS[key][0]}",
+                            command=lambda k=key: self.play_rps(k))
+        play.add_cascade(label="✊✌️🖐️ 猜拳", menu=rps)
+        play.add_command(label="🎾 扔球（她去捡）", command=self.start_fetch)
+        play.add_command(label="🙈 躲猫猫", command=self.start_hide)
+        play.add_command(label="🎮 接爱心小游戏", command=self.start_game)
+        play.add_command(label="💃 跳舞派对 30 秒", command=self.start_party)
+        play.add_command(label="🔮 今日运势", command=self.fortune)
+        m.add_cascade(label="一起玩", menu=play)
+        acc = tk.Menu(m, tearoff=0)
+        unlocked = self.save.get("unlocked_acc", ["bow"])
+        for key, (name, need_lv, cost) in ACCESSORIES.items():
+            if key in unlocked or level_index(self.save["affection"]) >= need_lv:
+                label = ("✓ " if self.accessory == key else "") + name
+            else:
+                label = f"🔒 {name}（好感{LEVELS[need_lv][1]}或⭐{cost}）"
+            acc.add_command(label=label, command=lambda k=key: self.wear_accessory(k))
+        m.add_cascade(label="装扮", menu=acc)
+        ach = tk.Menu(m, tearoff=0)
+        got = self.save.get("achievements", [])
+        for aid, name, desc, _cond in ACHIEVEMENTS:
+            ach.add_command(label=("🏆 " if aid in got else "🔒 ") + f"{name}：{desc}",
+                            command=lambda n=name, d=desc: self.say(f"{n}——{d}", 4))
+        m.add_cascade(label=f"成就 {len(got)}/{len(ACHIEVEMENTS)}", menu=ach)
+        m.add_command(label="让她表演一个", command=lambda: self.random_action(time.time()))
+        m.add_separator()
+        m.add_command(label=("✓ " if self.follow else "") + "跟随鼠标", command=self.toggle_follow)
+        m.add_command(label=("✓ " if self.sit_window else "") + "坐在活动窗口上", command=self.toggle_sit)
+        m.add_command(label=("✓ " if self.particles_on else "") + "季节粒子", command=self.toggle_particles)
+        size = tk.Menu(m, tearoff=0)
+        for label, h in [("小", 130), ("中", 190), ("大", 260), ("特大", 340)]:
+            size.add_command(label=label, command=lambda h=h: self.resize(h))
+        m.add_cascade(label="大小", menu=size)
+        m.add_command(label="回到右下角", command=self.home)
+        m.add_separator()
+        m.add_command(label="托盘状态", command=lambda: self.say(self.tray.status))
+        m.add_command(label="让小叽回去睡觉（退出）", command=self.quit)
+        m.tk_popup(e.x_root, e.y_root)
+
+    # ---------------- 托盘 ----------------
+    def _sync_tray(self):
+        lv = self.level()
+        self.tray_state["tooltip"] = (f"小叽 Lv.{lv}「{stage_of(lv)[1]}」"
+                                      f" 心情{mood_emoji(self.mood)}"
+                                      f" 🪙{self.save.get('coins', 0)}")
+        self.tray_state["checks"] = {"follow": self.follow,
+                                     "sit_window": self.sit_window,
+                                     "particles": self.particles_on}
+
+    def toggle_visible(self):
+        self.visible = not self.visible
+        if self.visible:
+            self.root.deiconify()
+            self.root.attributes("-topmost", True)
+        else:
+            self.root.withdraw()
+
+    def _tray_dispatch(self, action):
+        table = {
+            "open_dashboard": self.open_dashboard,
+            "toggle_visible": self.toggle_visible,
+            "status": self.open_status, "shop": self.open_shop,
+            "quests": self.open_quests, "diary": self.open_diary,
+            "album": self.open_album,
+            "rps_rock": lambda: self.play_rps("rock"),
+            "rps_scissors": lambda: self.play_rps("scissors"),
+            "rps_paper": lambda: self.play_rps("paper"),
+            "fetch": self.start_fetch, "hide": self.start_hide,
+            "heart_game": self.start_game, "party": self.start_party,
+            "fortune": self.fortune,
+            "feed_cake": lambda: self.feed("cake"),
+            "feed_dango": lambda: self.feed("dango"),
+            "feed_tea": lambda: self.feed("tea"),
+            "bath": self.bath, "sleep": self.toggle_sleep,
+            "study": self.start_study, "walk": self.start_walk_tour,
+            "check:follow": self.toggle_follow,
+            "check:sit_window": self.toggle_sit,
+            "check:particles": self.toggle_particles,
+            "quit": self.quit,
+        }
+        fn = table.get(action)
+        if fn:
+            if action not in ("toggle_visible", "quit", "open_dashboard") and not self.visible:
+                self.toggle_visible()
+            fn()
+            self._sync_tray()
+        return fn is not None
+
+    def _poll_tray(self):
+        try:
+            while True:
+                action = self.tray_queue.get_nowait()
+                if action == "__tray_failed__":
+                    self.say("托盘图标创建失败，看 tray_debug.log")
+                else:
+                    self._tray_dispatch(action)
+        except queue.Empty:
+            pass
+
+    def quit(self):
+        self.persist()
+        try:
+            self.tray.stop()
+        except Exception:
+            pass
+        self.root.destroy()
+
+    # ---------------- 活动 ----------------
+    def random_action(self, now):
+        if self.sleeping:
+            self.set_state("sleep")
+            self.next_action = now + 10
+            return
+        if self.energy < 25:
+            pool = ["sleep", "lie", "sit", "tea", "sleep", "lie"]
+        elif self.hunger < 25:
+            pool = ["eat", "tea", "sit", "eat", "think"]
+        elif self.mood >= 70:
+            pool = ["dance", "cheer", "heart", "wave", "wander", "dance",
+                    "cheer", "eat", "tea", "shy"]
+        elif self.mood < 40:
+            pool = ["sit", "lie", "sleep", "tea", "read", "sit", "stretch", "wander"]
+        else:
+            pool = ["wander", "dance", "read", "eat", "stretch", "sit",
+                    "heart", "wave", "think", "cheer", "tea", "shy"]
+        tr = self.save.get("traits", {})
+        if tr.get("lively", 50) > 65:
+            pool += ["dance", "cheer", "wander"]
+        if tr.get("quiet", 50) > 65:
+            pool += ["read", "think", "tea"]
+        if tr.get("foodie", 50) > 65:
+            pool += ["eat", "eat"]
+        act = random.choice(pool)
+        self.next_action = now + random.uniform(7, 12) if self.mood >= 70 \
+            else now + random.uniform(10, 18)
+        if act == "wander" and not self.sit_window:
+            sw = self.root.winfo_screenwidth()
+            self.wander = (max(0, min(sw - self.w, self.x + random.randint(-420, 420))),
+                           self.floor)
+        else:
+            dur = {"read": 8, "eat": 5, "sit": 6, "dance": 4, "think": 6,
+                   "tea": 5, "lie": 7, "sleep": 7}.get(act, 2.4)
+            self.set_state(act, dur)
+            if act in ACT_PHRASES:
+                self.say(ACT_PHRASES[act])
+            if act == "heart":
+                self.hearts()
+
+    def check_pomodoro(self, now):
+        if self.pomodoro_end and now >= self.pomodoro_end:
+            kind, self.pomodoro_end = self.pomodoro_kind, None
+            if kind == "focus":
+                self.save["pomodoros"] += 1
+                self.set_state("cheer", 3)
+                self.say("专注完成！太棒啦，休息一下吧", 6)
+                self.hearts(12)
+                self.bump_mood(10)
+                self.track("pomodoro")
+                self.shift_trait("quiet", 1.5)
+                self.add_coins(40)
+                self.gain_skill("scholar", 25)
+                self.gain_xp(50)
+                self.add_affection(5)
+                self.add_stars(3)
+                self.check_achievements()
+            else:
+                self.energy = min(100, self.energy + 10)
+                self.set_state("wave", 2)
+                self.say("休息结束，继续加油！", 5)
+            self.beep(880, 200)
+            self.beep(1174, 300)
+            self.persist()
+
+    # ---------------- 坐在窗口上 ----------------
+    def foreground_rect(self):
+        try:
+            hwnd = ctypes.windll.user32.GetForegroundWindow()
+            if not hwnd:
+                return None
+            # 跳过自己的窗口和桌面/任务栏类
+            if hwnd == self.root.winfo_id():
+                return None
+            buf = ctypes.create_unicode_buffer(64)
+            ctypes.windll.user32.GetClassNameW(hwnd, buf, 64)
+            if buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+                return None
+            rect = wintypes.RECT()
+            if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return None
+            if rect.right - rect.left < 200 or rect.bottom - rect.top < 100:
+                return None
+            r = (rect.left, rect.top, rect.right, rect.bottom)
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            if not valid_window_rect(r, sw, sh):
+                return None
+            return r
+        except Exception:
+            return None
+
+    # ---------------- 季节粒子 ----------------
+    def update_ambient(self, f=1.0):
+        if not self.particles_on:
+            return
+        month = time.localtime().tm_mon
+        if month in (12, 1, 2):
+            char, colors = "❄", ["#bcd8ff", "#e3f0ff", "#ffffff"]
+        elif month in (3, 4, 5):
+            char, colors = "✿", ["#ffb7d5", "#ffd3e6", "#fff0f6"]
+        elif month in (9, 10, 11):
+            char, colors = "🍂", ["#e8a04c", "#d97b36", "#c95d2b"]
+        else:
+            char, colors = "✦", ["#ffe28a", "#fff3c4", "#ffd166"]
+        if len(self.ambient) < 14 and random.random() < 0.25 * f:
+            self.ambient.append([random.uniform(-20, self.w + 20), -10,
+                                 random.uniform(-0.4, 0.4), random.uniform(0.5, 1.1),
+                                 char, random.choice(colors)])
+        alive = []
+        for p in self.ambient:
+            p[0] += (p[2] + math.sin(time.time() * 2 + p[1] * 0.05) * 0.4) * f
+            p[1] += p[3] * f
+            if p[1] < self.h + 16:
+                alive.append(p)
+        self.ambient = alive
+
+    # ---------------- 主循环 ----------------
+    def tick(self):
+        now = time.time()
+        dt = min(0.1, max(0.001, now - self.last_tick))   # 60fps delta-time
+        self.last_tick = now
+        f = dt / 0.033                                    # 帧因子（33ms 基准=1）
+        mx, my = self.root.winfo_pointerxy()
+        if (mx, my) != self.last_mouse:
+            self.last_mouse = (mx, my)
+            self.mouse_still = now
+        cx, cy = self.x + self.w / 2, self.y + self.h / 3
+        dx, dy = mx - cx, my - cy
+        dist = max(1.0, math.hypot(dx, dy))
+        if dx > 30 and self.facing < 0:
+            self.facing = 1
+        elif dx < -30 and self.facing > 0:
+            self.facing = -1
+
+        self._poll_tray()
+        self.check_pomodoro(now)
+        self.check_study(now)
+        self._show_bubble(now)
+        # ---- 养成状态衰减（只在运行时，小时级，很温和；离线不惩罚）----
+        hrs = dt / 3600.0
+        self.hunger = max(0.0, self.hunger - 4 * hrs)
+        self.cleanliness = max(0.0, self.cleanliness - 2 * hrs)
+        if self.sleeping:
+            self.energy = min(100.0, self.energy + 30 * hrs)
+            if self.state != "sleep" and not self.drag:
+                self.state = "sleep"
+        else:
+            self.energy = max(0.0, self.energy - 3 * hrs)
+        self.mood = max(0.0, self.mood - 1.5 * hrs)
+        if self.cleanliness < 30 and random.random() < dt * 0.15:
+            self.particles.append([self.w / 2 + random.randint(-30, 30), self.h * 0.5,
+                                   -0.4, 1.2, "·", "#b8a88a"])   # 灰尘小点
+        if now >= self.next_event:
+            self.random_event(now)
+        if now >= self.next_autosave:
+            self.next_autosave = now + 60
+            self.ensure_day()
+            self.persist()
+            self._sync_tray()
+        if self.walk_tour and not self.drag:
+            self.update_walk_tour(now, f)
+        if self.fetch and not self.drag:
+            self.update_fetch(now, f)
+        if self.hide:
+            if now >= self.hide["end"]:
+                self.hide = None
+                sw = self.root.winfo_screenwidth()
+                self.x = max(10, min(sw - self.w - 10, self.x))
+                self.y = self.floor
+                self.set_state("wave", 2.2)
+                self.say("嘿嘿，你没找到我~", 4)
+            elif now >= self.hide["next_hint"]:
+                self.hide["next_hint"] = now + 6
+                d = math.hypot(mx - (self.x + self.w / 2), my - (self.y + self.h / 2))
+                hint = "好热好热！🔥" if d < 220 else "热起来了" if d < 450 else \
+                    "温温的" if d < 750 else "有点冷" if d < 1100 else "好冷好冷❄"
+                self.say(hint, 2.5)
+        if self.party_end:
+            if now >= self.party_end:
+                self.party_end = 0
+                self.set_state("cheer", 2.2)
+                self.say("派对结束！好开心~", 3.5)
+            elif now >= self.party_next:
+                self.party_next = now + 0.38
+                self.set_state(random.choice(["dance", "cheer", "wave", "heart", "dance"]), 0.4)
+                self.notes(3)
+                if random.random() < 0.4:
+                    self.jump_t = now
+
+        # 坐在窗口上：贴顶边（目标夹在屏幕内；无有效窗口时停在上一个好位置，绝不飞出屏幕）
+        if self.sit_window:
+            self.falling = False
+            self.vy = 0
+            if not self.drag and not self.game and not self.fetch and not self.hide:
+                sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+                rect = self.foreground_rect()
+                if rect:
+                    self.seat_xy = seat_target(rect, self.x, self.w, self.h, sw, sh)
+                    if self.state in ("idle", "swayl", "swayr"):
+                        self.state = "sit"
+                if self.seat_xy is None:
+                    self.seat_xy = (self.x, self.y)
+                tx, ty = self.seat_xy
+                # 平滑滑过去，每帧限速，避免瞬移/冲出屏幕
+                step_x = max(-28.0 * f, min(28.0 * f, (tx - self.x) * min(1.0, 0.22 * f)))
+                step_y = max(-28.0 * f, min(28.0 * f, (ty - self.y) * min(1.0, 0.22 * f)))
+                self.x = max(0, min(self.x + step_x, max(0, sw - self.w)))
+                self.y = max(0, min(self.y + step_y, max(0, sh - self.h)))
+
+        if self.falling:
+            self.vy += 1.6 * f
+            self.y += self.vy * f
+            if self.y >= self.floor:
+                self.y = self.floor
+                self.falling = False
+                self.set_state("sit", 1.2)
+                self.say("哎哟！")
+        elif self.state_until and now > self.state_until:
+            self.set_state("idle")
+
+        # 接爱心游戏
+        if self.game:
+            g = self.game
+            if now > g["next_spawn"]:
+                # 爱心用屏幕坐标，拖动小叽去接
+                g["hearts"].append([self.x + random.uniform(-260, self.w + 260),
+                                    self.y - random.uniform(60, 160),
+                                    random.uniform(2.2, 3.6)])
+                g["next_spawn"] = now + random.uniform(0.5, 0.9)
+            alive = []
+            for hx, hy, vy in g["hearts"]:
+                hy += vy * f
+                caught = (self.y + self.h * 0.2 < hy < self.y + self.h * 0.8 and
+                          abs(hx - (self.x + self.w / 2)) < self.w * 0.5)
+                if caught:
+                    g["score"] += 1
+                    self.hearts(2)
+                elif hy < self.floor + self.h:
+                    alive.append([hx, hy, vy])
+            g["hearts"] = alive
+            if now >= g["end"]:
+                self.end_game()
+
+        idle_like = self.state in ("idle", "swayl", "swayr")
+        if idle_like and not self.drag and not self.game and not self.fetch and not self.hide and not self.party_end:
+            if self.sleeping:
+                self.state = "sleep"
+            elif self.study_end:
+                self.state = "read" if int(now / 6) % 2 == 0 else "think"
+            elif self.pomodoro_end and self.pomodoro_kind == "focus":
+                self.state = "think" if int(now / 6) % 2 == 0 else "read"
+            elif now - self.mouse_still > 90 and not self.sit_window:
+                self.set_state("lie")
+                self.say("Zzz...", 6)
+            elif now > self.next_blink:
+                self.set_state("blink", 0.16)
+                self.next_blink = now + random.uniform(2.2, 4.8)
+            elif self.wander:
+                wx, wy = self.wander
+                ddx, ddy = wx - self.x, wy - self.y
+                dd = math.hypot(ddx, ddy)
+                if dd < 6:
+                    self.wander = None
+                    self.set_state("idle")
+                else:
+                    self.facing = 1 if ddx > 0 else -1
+                    step = 1.8 * f
+                    self.x += ddx / dd * step
+                    self.y += ddy / dd * step * 0.7
+                    self.state = "walk1" if int(now * 4) % 2 == 0 else "walk2"
+            elif now > self.next_action:
+                self.random_action(now)
+            elif dist < 120 and not self.sit_window:
+                self.set_state("wave", 1.6)
+            elif not self.sit_window:
+                self.state = ("idle", "swayl", "idle", "swayr")[int(now / 0.65) % 4]
+
+        if self.state == "lie" and not self.sleeping and now - self.mouse_still < 1:
+            self.set_state("stretch", 1.8)
+            self.say("你回来啦！")
+
+        if self.follow and not self.drag and not self.falling and not self.sit_window and not self.fetch and not self.hide \
+                and dist > 150:
+            self.wander = None
+            step = min(3.4, dist / 55) * f
+            # 缓动：越近越慢
+            self.x += dx / dist * step
+            self.y += dy / dist * step * 0.7
+            self.state = "walk1" if int(now * 4) % 2 == 0 else "walk2"
+            self.state_until = 0
+
+        if now > self.next_phrase and not self.sleeping and self.state != "lie" and not self.game and not self.hide:
+            pool = PHRASES[self.daypart()] + PHRASES["any"] + (PHRASES["happy"] if self.mood >= 70 else PHRASES["low"] if self.mood < 40 else [])
+            self.say(random.choice(pool))
+            self.next_phrase = now + random.uniform(45, 100)
+
+        # 探向鼠标 + 呼吸/跳舞起伏 + 跳跃
+        amt = min(10.0, 3000.0 / dist)
+        lean_a = min(1.0, 0.15 * f)
+        self.lean_x += (dx / dist * amt - self.lean_x) * lean_a
+        self.lean_y += (dy / dist * amt * 0.6 - self.lean_y) * lean_a
+        speed = 1.1 if self.state == "lie" else 6.0 if self.state == "dance" else 2.2
+        bob = int(math.sin(now * speed) * (4 if self.state == "dance" else 2))
+        jy = 0
+        if self.jump_t:
+            t = (now - self.jump_t) / 0.5
+            if t >= 1:
+                self.jump_t = None
+            else:
+                jy = -int(math.sin(t * math.pi) * 36)
+
+        self.update_ambient(f)
+        c = self.canvas
+        c.delete("all")
+        lift = max(0, -jy) + (self.floor - self.y if self.falling else 0)
+        swd = max(20, self.w * 0.55 - lift * 0.25)
+        if not self.sit_window:
+            c.create_oval(15 + self.w / 2 - swd / 2, self.h + 2,
+                          15 + self.w / 2 + swd / 2, self.h + 11,
+                          fill="#cccccc", outline="")
+        c.create_image(15, 0, anchor="nw", image=self.imgs[(self.state, self.facing)])
+        self.draw_accessory(c)
+        if self.fetch:
+            bx, by = self.fetch["ball"]
+            c.create_oval(bx - self.x - 11, by - self.y - 11,
+                          bx - self.x + 11, by - self.y + 11,
+                          fill="#c6e265", outline="#8aa63d", width=2)
+            c.create_arc(bx - self.x - 11, by - self.y - 11,
+                         bx - self.x + 11, by - self.y + 11,
+                         start=60, extent=120, style="arc", outline="#ffffff", width=2)
+        for p in self.ambient:
+            c.create_text(p[0], p[1], text=p[4], fill=p[5],
+                          font=("Microsoft YaHei", 11))
+        alive = []
+        for p in self.particles:
+            p[1] += p[2] * f
+            p[3] -= dt
+            if p[3] > 0:
+                alive.append(p)
+                c.create_text(15 + p[0], p[1], text=p[4], fill=p[5],
+                              font=("Microsoft YaHei", 13, "bold"))
+        self.particles = alive
+        if self.game:
+            for hx, hy, _vy in self.game["hearts"]:
+                c.create_text(hx - self.x, hy - self.y, text="♥", fill="#ff4d7e",
+                              font=("Microsoft YaHei", 16, "bold"))
+            left = max(0, int(self.game["end"] - now))
+            c.create_text(self.w / 2 + 15, 12, text=f"♥ {self.game['score']} · {left}s",
+                          fill="#ff4d7e", font=("Microsoft YaHei", 12, "bold"))
+        if self.pomodoro_end:
+            left = max(0, int(self.pomodoro_end - now))
+            c.create_text(self.w / 2 + 15, 12,
+                          text=f"🍅 {left // 60}:{left % 60:02d}",
+                          fill="#e8590c", font=("Microsoft YaHei", 11, "bold"))
+        if self.study_end:
+            left = max(0, int(self.study_end - now))
+            c.create_text(self.w / 2 + 15, 12,
+                          text=f"📖 {left // 60}:{left % 60:02d}",
+                          fill="#1971c2", font=("Microsoft YaHei", 11, "bold"))
+        if self.sleeping:
+            c.create_text(self.w / 2 + 15, 14, text="💤",
+                          fill="#748ffc", font=("Microsoft YaHei", 13, "bold"))
+
+        self.root.geometry(f"+{int(self.x + self.lean_x)}+{int(self.y + self.lean_y + bob + jy)}")
+        self.root.after(16, self.tick)   # 60fps
+
+
+_mutex_handle = None
+def _single_instance():
+    """命名互斥体防双开（两个小叽会让托盘/存档都乱）。已有一个在跑返回 False。"""
+    global _mutex_handle
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        ctypes.set_last_error(0)
+        _mutex_handle = kernel32.CreateMutexW(None, False,
+                                              "ChiDesktopPetStandaloneMutex")
+        return ctypes.get_last_error() != 183   # ERROR_ALREADY_EXISTS
+    except Exception:
+        return True
+
+if __name__ == "__main__":
+    if not _single_instance():
+        sys.exit(0)
+    root = tk.Tk()
+    root.title("小叽")
+    Pet(root)
+    root.mainloop()
