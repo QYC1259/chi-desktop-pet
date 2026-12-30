@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-小叽独立桌宠 v8.4 置顶/穿透版（60fps）
+小叽独立桌宠 v8.6.2（60fps）
 纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
 
 功能一览：
@@ -332,11 +332,13 @@ def seat_target(rect, cur_x, w, h, sw, sh):
     return tx, ty
 
 
-# ================= v8.4 置顶 / 鼠标穿透 =================
+# ================= v8.4 置顶 / 鼠标穿透（v8.6 修复）=================
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x00000020   # 鼠标穿透：点击落到下层窗口
 WS_EX_LAYERED = 0x00080000       # 分层窗口（透明色也靠它）
 CLICK_THROUGH_BITS = WS_EX_TRANSPARENT | WS_EX_LAYERED
+LWA_COLORKEY = 0x00000001
+KEY_COLORREF = 0x00FF00FF  # KEY=#ff00ff 的 COLORREF(BGR 序)：品红 R=255 G=0 B=255
 
 def click_through_exstyle(exstyle, enabled):
     """算开关鼠标穿透后的扩展样式（纯函数，方便测试）。
@@ -777,6 +779,7 @@ class Pet:
         self.next_autosave = time.time() + 60
         self.windows = {}
         self.dashboard = None
+        self.dashboard_w = 700
         self.dashboard_tab = "care"
         self.dashboard_refs = {}
         self.dashboard_after = None
@@ -797,13 +800,15 @@ class Pet:
         self.x, self.y = sw - self.w - 70, self.floor
         root.geometry(f"+{int(self.x)}+{int(self.y)}")
 
-        c = self.canvas
-        c.bind("<ButtonPress-1>", self.press)
-        c.bind("<B1-Motion>", self.on_drag)
-        c.bind("<ButtonRelease-1>", self.release)
-        c.bind("<Double-Button-1>", self.do_jump)
-        c.bind("<MouseWheel>", lambda e: self.resize(self.height + (20 if e.delta > 0 else -20)))
-        c.bind("<Button-3>", self.show_menu)
+        # v8.6：root/气泡/canvas 全绑——以前只有 canvas，点在气泡区/边缘是死区，
+        # 关穿透后很难选中拖动
+        for w in (root, self.bubble, self.canvas):
+            w.bind("<ButtonPress-1>", self.press)
+            w.bind("<B1-Motion>", self.on_drag)
+            w.bind("<ButtonRelease-1>", self.release)
+            w.bind("<Double-Button-1>", self.do_jump)
+            w.bind("<MouseWheel>", lambda e: self.resize(self.height + (20 if e.delta > 0 else -20)))
+            w.bind("<Button-3>", self.show_menu)
 
         if self.click_through:      # 存档里开着穿透：启动就生效
             root.update_idletasks()
@@ -991,11 +996,15 @@ class Pet:
     # ---------------- 交互 ----------------
     def press(self, e):
         self.drag = (e.x_root - self.x, e.y_root - self.y)
+        self.press_xy = (e.x_root, e.y_root)
         self.moved = False
         self.falling = False
 
     def on_drag(self, e):
         if self.drag:
+            if not self.moved and abs(e.x_root - self.press_xy[0]) + \
+                    abs(e.y_root - self.press_xy[1]) < 4:
+                return  # 4px 阈值内算点击不算拖动，手抖不误判
             self.x, self.y = e.x_root - self.drag[0], e.y_root - self.drag[1]
             self.moved = True
             if self.state != "surprise":
@@ -1093,38 +1102,63 @@ class Pet:
             pass
 
     def _pet_hwnds(self, user32):
-        """小叽窗口的 HWND 列表。tkinter 的 winfo_id() 在 Windows 上是
-        子窗口句柄，真正的顶层框架要 GetParent；两个都设最稳妥。"""
-        hwnds = []
+        """返回 (顶层框架 HWND, 子窗口 HWND)。
+        v8.6 根因：v8.4/v8.5 把 WS_EX_LAYERED 也加到了子 canvas HWND 上，
+        子窗口变成独立分层表面后，顶层窗口的 -transparentcolor 颜色键
+        不再作用于它，品红底色就整块露出来了。所以穿透样式只能动
+        顶层框架（GetParent 链顶端），子窗口只做清理。"""
         try:
             wid = int(self.root.winfo_id())
         except Exception:
             wid = 0
-        if wid:
-            hwnds.append(wid)
+        if not wid:
+            return 0, 0
+        top, cur = wid, wid
+        try:
+            desktop = int(user32.GetDesktopWindow() or 0)
+        except Exception:
+            desktop = 0
+        for _ in range(8):  # 沿父链爬到顶层（桌面之下）
             try:
-                parent = user32.GetParent(wid)
+                parent = user32.GetParent(cur)
                 parent = int(parent) if parent else 0
             except Exception:
                 parent = 0
-            if parent and parent not in hwnds:
-                try:
-                    desktop = int(user32.GetDesktopWindow() or 0)
-                except Exception:
-                    desktop = 0
-                if parent != desktop:
-                    hwnds.append(parent)
-        return hwnds
+            if not parent or parent == desktop:
+                break
+            top, cur = parent, parent
+        return top, (wid if wid != top else 0)
+
+    def _reapply_transparency(self, user32, top):
+        """改完 exstyle 后重申透明色。SetWindowPos(FRAMECHANGED) 可能把
+        tkinter 设的 layered 颜色键冲掉，必须补 SetLayeredWindowAttributes。"""
+        try:
+            self.root.attributes("-transparentcolor", KEY)
+        except Exception:
+            pass
+        try:
+            user32.SetLayeredWindowAttributes.argtypes = [
+                ctypes.c_void_p, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD]
+            user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+            ok = user32.SetLayeredWindowAttributes(
+                top, KEY_COLORREF, 0, LWA_COLORKEY)
+            err = ctypes.get_last_error() if hasattr(ctypes, "get_last_error") else 0
+            self._log_win(f"重申透明色 SetLayeredWindowAttributes hwnd={top:#x} "
+                          f"colorkey={KEY_COLORREF:#x} ok={bool(ok)} err={err}")
+            return bool(ok)
+        except Exception as e:
+            self._log_win(f"重申透明色异常：{e!r}")
+            return False
 
     def _apply_click_through(self, enabled):
-        """给小叽窗口加/摘 WS_EX_TRANSPARENT。成功返回 True。"""
+        """只给顶层框架加/摘 WS_EX_TRANSPARENT；子窗口只清理旧版残留。
+        成功返回 True。"""
         try:
             user32 = ctypes.WinDLL("user32", use_last_error=True)
             VP = ctypes.c_void_p
             user32.GetParent.argtypes = [VP]; user32.GetParent.restype = VP
             user32.GetDesktopWindow.argtypes = []
             user32.GetDesktopWindow.restype = VP
-            # 64 位要用 Ptr 版；老系统没有时回退普通版
             get_long = getattr(user32, "GetWindowLongPtrW", None) or \
                 user32.GetWindowLongW
             set_long = getattr(user32, "SetWindowLongPtrW", None) or \
@@ -1137,35 +1171,49 @@ class Pet:
                                             ctypes.c_int, ctypes.c_int,
                                             ctypes.c_uint]
             user32.SetWindowPos.restype = wintypes.BOOL
-            hwnds = self._pet_hwnds(user32)
-            if not hwnds:
+            top, child = self._pet_hwnds(user32)
+            if not top:
                 self._log_win("鼠标穿透：拿不到窗口句柄")
                 return False
             set_err = getattr(ctypes, "set_last_error", lambda _x: None)
             get_err = getattr(ctypes, "get_last_error", lambda: 0)
-            ok = True
-            for hwnd in hwnds:
+
+            def set_ex(hwnd, new_ex, tag):
                 set_err(0)
                 ex = get_long(hwnd, GWL_EXSTYLE)
-                err = get_err()
-                if ex == 0 and err:
-                    self._log_win(f"鼠标穿透 GetWindowLong 失败 hwnd={hwnd:#x} err={err}")
-                    ok = False
-                    continue
-                new_ex = click_through_exstyle(ex, enabled)
+                if ex == 0 and get_err():
+                    self._log_win(f"鼠标穿透{tag} GetWindowLong 失败 "
+                                  f"hwnd={hwnd:#x} err={get_err()}")
+                    return None
                 set_err(0)
-                prev = set_long(hwnd, GWL_EXSTYLE, new_ex)
-                err = get_err()
-                if prev == 0 and err:
-                    self._log_win(f"鼠标穿透 SetWindowLong 失败 hwnd={hwnd:#x} err={err}")
-                    ok = False
-                    continue
-                # SWP_NOMOVE|NOSIZE|NOZORDER|NOACTIVATE|FRAMECHANGED 让样式立即生效
+                prev = set_long(hwnd, GWL_EXSTYLE, new_ex(ex & 0xFFFFFFFF))
+                if prev == 0 and get_err():
+                    self._log_win(f"鼠标穿透{tag} SetWindowLong 失败 "
+                                  f"hwnd={hwnd:#x} err={get_err()}")
+                    return None
                 user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
                                     0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
-                self._log_win(f"鼠标穿透 {'开' if enabled else '关'} hwnd={hwnd:#x} "
-                              f"exstyle {ex & 0xFFFFFFFF:#x} -> {new_ex:#x}")
-            return ok
+                self._log_win(f"鼠标穿透{tag} hwnd={hwnd:#x} exstyle "
+                              f"{ex & 0xFFFFFFFF:#x} -> "
+                              f"{new_ex(ex & 0xFFFFFFFF):#x}")
+                return ex
+
+            # 子窗口清理：摘掉旧版误加的 TRANSPARENT|LAYERED（品红根源）
+            if child:
+                set_ex(child, lambda ex: ex & ~CLICK_THROUGH_BITS, "子窗口清理")
+            # 顶层：开=加 TRANSPARENT|LAYERED；关=只摘 TRANSPARENT 保 LAYERED
+            if set_ex(top, lambda ex: click_through_exstyle(ex, enabled),
+                      "顶层") is None:
+                return False
+            # 无论开关都重申颜色键，防品红
+            self._reapply_transparency(user32, top)
+            if not enabled:
+                try:
+                    self.root.lift()
+                    self.root.focus_force()
+                except Exception:
+                    pass
+            return True
         except Exception as e:
             self._log_win(f"鼠标穿透异常：{e!r}")
             return False
@@ -1782,7 +1830,7 @@ class Pet:
         return True
 
     # ---- 窗口（状态/商店/任务/日记/图鉴）----
-    def _window(self, title, w=420, h=520):
+    def _window(self, title, w=560, h=520):
         old = self.windows.get(title)
         if old is not None:
             try:
@@ -1791,6 +1839,9 @@ class Pet:
                 pass
         win = tk.Toplevel(self.root)
         win.title(title)
+        # 小屏幕/高缩放下也不超出屏幕宽
+        w = max(360, min(w, self.root.winfo_screenwidth() - 40))
+        h = max(360, min(h, self.root.winfo_screenheight() - 80))
         win.geometry(f"{w}x{h}")
         win.configure(bg=THEME["bg"])
         win.attributes("-topmost", self.topmost)
@@ -1813,7 +1864,7 @@ class Pet:
         b = tk.Button(parent, text=text, command=command, relief="flat", bd=0,
                       bg=THEME["btn"], fg=THEME["ink"], activebackground=THEME["btn_hover"],
                       activeforeground=THEME["title"], cursor="hand2",
-                      font=(THEME["font"], 10), pady=5)
+                      font=(THEME["font"], 10), pady=5, padx=8, wraplength=480)
         b.bind("<Enter>", lambda e: b.configure(bg=THEME["btn_hover"]))
         b.bind("<Leave>", lambda e: b.configure(bg=THEME["btn"]))
         if fill_x:
@@ -1827,10 +1878,10 @@ class Pet:
         row.pack(fill="x", padx=18, pady=2.5)
         tk.Label(row, text=label, bg=THEME["bg"], fg=THEME["ink"], width=10,
                  anchor="w", font=(THEME["font"], 10)).pack(side="left")
-        c = tk.Canvas(row, width=210, height=16, bg=THEME["bg"], highlightthickness=0)
+        c = tk.Canvas(row, width=330, height=16, bg=THEME["bg"], highlightthickness=0)
         c.pack(side="left")
-        rounded_rect(c, 0, 1, 210, 15, 7, fill=THEME["track"], outline="")
-        fw = 210 * max(0, min(100, value)) / 100
+        rounded_rect(c, 0, 1, 330, 15, 7, fill=THEME["track"], outline="")
+        fw = 330 * max(0, min(100, value)) / 100
         if fw > 4:
             rounded_rect(c, 0, 1, max(14, fw), 15, 7, fill=color, outline="")
         tk.Label(row, text=text or f"{int(value)}", bg=THEME["bg"], fg=THEME["ink"],
@@ -1840,7 +1891,7 @@ class Pet:
         self.ensure_day()
         lv, into, need = level_from_xp(self.save.get("xp", 0))
         _i, stage_name, _m = stage_of(lv)
-        win = self._window("小叽的养成状态", 440, 600)
+        win = self._window("小叽的养成状态", 560, 600)
         tk.Label(win, text=f"小叽 · Lv.{lv}「{stage_name}」",
                  bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 16, "bold")).pack(pady=8)
         self._bar(win, "经验", 100 * into / need if need else 100, "#ff8fab",
@@ -1873,11 +1924,11 @@ class Pet:
         toys = "、".join(TOY_ITEMS[k][0] for k in s.get("toys_owned", [])) or "无"
         tk.Label(win, text=f"背包：{inv_text}\n玩具：{toys}",
                  bg=THEME["bg"], fg=THEME["ink"], font=("Microsoft YaHei", 10),
-                 wraplength=400, justify="left").pack(pady=8)
+                 wraplength=500, justify="left").pack(pady=8)
         self._btn(win, "🔄 刷新", self.open_status, fill_x=False)
 
     def open_shop(self):
-        win = self._window("小叽商店", 440, 560)
+        win = self._window("小叽商店", 560, 560)
         tk.Label(win, text=f"🪙 金币 {self.save.get('coins',0)}",
                  bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 14, "bold")).pack(pady=8)
         tk.Label(win, text="—— 食物（买进背包，右键喂食）——", bg=THEME["bg"],
@@ -1899,7 +1950,7 @@ class Pet:
 
     def open_quests(self):
         self.ensure_day()
-        win = self._window("每日任务", 440, 420)
+        win = self._window("每日任务", 560, 420)
         tk.Label(win, text="🌸 今日任务（打开菜单才看得到，不催你）",
                  bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 13, "bold")).pack(pady=8)
         for q in self.save.get("quests", []):
@@ -1917,7 +1968,7 @@ class Pet:
             self._btn(win, label, lambda: (self.claim_quest(wq, self.save["week"]), self.open_quests()))
 
     def open_diary(self):
-        win = self._window("小叽的日记", 440, 520)
+        win = self._window("小叽的日记", 560, 520)
         text = tk.Text(win, bg="#fffdf5", fg="#6b4a3a", font=("Microsoft YaHei", 11),
                        wrap="word", padx=12, pady=10)
         text.pack(fill="both", expand=True)
@@ -1927,7 +1978,7 @@ class Pet:
         text.configure(state="disabled")
 
     def open_album(self):
-        win = self._window("收藏图鉴", 400, 380)
+        win = self._window("收藏图鉴", 540, 380)
         s = self.save
         rows = [("装扮", len(s.get("unlocked_acc", [])), len(ACCESSORIES)),
                 ("食物尝过", len(s.get("foods_tried", [])), len(FOOD_ITEMS)),
@@ -1942,7 +1993,7 @@ class Pet:
 
 
     def open_achievements(self):
-        win = self._window("成就", 440, 580)
+        win = self._window("成就", 560, 580)
         got = self.save.get("achievements", [])
         self._header(win, f"🏆 成就 {len(got)}/{len(ACHIEVEMENTS)}")
         text = tk.Text(win, bg="#fffdf5", fg="#6b4a5a", font=(THEME["font"], 10),
@@ -1958,7 +2009,11 @@ class Pet:
         return tk.Frame(parent, bg=THEME["card"], bd=0,
                         highlightbackground=THEME["border"], highlightthickness=1)
 
-    def _dash_btn(self, parent, text, action, accent=False, font_size=10):
+    def _dash_btn(self, parent, text, action, accent=False, font_size=10,
+                  wrap=0):
+        # 长标签（如装扮解锁条件）自动小一号字，再靠 wraplength 换行兜底
+        if len(text) > 16:
+            font_size = min(font_size, 9)
         bg = THEME["accent"] if accent else THEME["btn"]
         hover = THEME["accent_dark"] if accent else THEME["btn_hover"]
         b = tk.Button(parent, text=text, relief="flat", bd=0, cursor="hand2",
@@ -1966,7 +2021,8 @@ class Pet:
                       activebackground=hover,
                       activeforeground="#ffffff" if accent else THEME["title"],
                       font=(THEME["font"], font_size, "bold" if accent else "normal"),
-                      pady=6, command=lambda a=action: self._dashboard_dispatch(a))
+                      pady=6, padx=6, wraplength=wrap,
+                      command=lambda a=action: self._dashboard_dispatch(a))
         b.bind("<Enter>", lambda e: b.configure(bg=hover))
         b.bind("<Leave>", lambda e: b.configure(bg=bg))
         return b
@@ -1985,8 +2041,9 @@ class Pet:
         for i, item in enumerate(items):
             label, action = item[0], item[1]
             accent = item[2] if len(item) > 2 else False
+            wrap = max(90, getattr(self, "dashboard_w", 700) // cols - 36)
             b = self._dash_btn(grid, label, action, accent=accent,
-                               font_size=9 if cols >= 3 else 10)
+                               font_size=9 if cols >= 3 else 10, wrap=wrap)
             b.grid(row=i // cols, column=i % cols, sticky="ew", padx=3, pady=3)
         return grid
 
@@ -2016,7 +2073,9 @@ class Pet:
         self.ensure_day()
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         # 高 DPI 缩放下内容会变高：窗口尽量高（留任务栏边距），页签区可滚动兜底
-        W = 540
+        # 宽度 700：装扮等长标签（眼镜（好朋友或⭐10））不再被截断；小屏幕夹取
+        W = max(420, min(700, sw - 40))
+        self.dashboard_w = W
         H = max(480, min(780, sh - 80))
         x = max(0, sw - W - 16)
         y = max(0, sh - H - 56)          # 任务栏上方
@@ -2056,7 +2115,7 @@ class Pet:
         refs["subtitle"].pack(fill="x", pady=(1, 4))
         xp_row = tk.Frame(info, bg=THEME["card"])
         xp_row.pack(fill="x")
-        refs["xp_bar"] = tk.Canvas(xp_row, width=250, height=16,
+        refs["xp_bar"] = tk.Canvas(xp_row, width=max(200, W - 320), height=16,
                                    bg=THEME["card"], highlightthickness=0)
         refs["xp_bar"].pack(side="left")
         refs["xp_text"] = tk.Label(xp_row, text="", bg=THEME["card"],
@@ -2081,7 +2140,7 @@ class Pet:
             tk.Label(row, text=label, bg=THEME["card"], fg=THEME["ink"],
                      width=10, anchor="w",
                      font=(THEME["font"], 10)).pack(side="left")
-            bar = tk.Canvas(row, width=310, height=16, bg=THEME["card"],
+            bar = tk.Canvas(row, width=max(220, W - 240), height=16, bg=THEME["card"],
                             highlightthickness=0)
             bar.pack(side="left")
             val = tk.Label(row, text="", bg=THEME["card"], fg=THEME["ink"],

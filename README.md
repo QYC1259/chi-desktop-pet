@@ -9,11 +9,11 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/%E9%9B%B6%E4%BE%9D%E8%B5%96-%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93-ff7aa2" alt="零依赖 · 纯标准库">
   <img src="https://img.shields.io/badge/license-MIT%20%28code%29-blue" alt="MIT (code)">
-  <img src="https://img.shields.io/badge/version-v8.5-ff7aa2" alt="version v8.5">
+  <img src="https://img.shields.io/badge/version-v8.6.2-ff7aa2" alt="version v8.6.2">
 </p>
 
 <p align="center">
-  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.5/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.5 发布包</a>
+  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.6.2/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.6.2 发布包</a>
   ·
   <a href="CHANGELOG.md">更新日志</a>
   ·
@@ -33,7 +33,7 @@
 
 ### 🖥️ 系统托盘 + 精美面板（v8.2，v8.3 页签区可滚动）
 
-- 屏幕右下角有小叽的**托盘图标**，**左键单击直接弹出面板**（任务栏上方，520×680）
+- 屏幕右下角有小叽的**托盘图标**，**左键单击直接弹出面板**（任务栏上方，700 宽、高度按屏幕自适应）
 - 面板顶部常驻：头像 / 等级 / 成长阶段 / 好感称号 / 经验条 / 🪙金币 / ⭐星星 / 心情，五维状态条**每秒刷新**
 - 四个页签，全部功能都在里面，不用再翻右键菜单：
   - **🌱 养成**：10 种喂食（带背包数量）、洗澡、睡觉、学习、散步、玩玩具
@@ -103,7 +103,7 @@
 ### 第 1 步：下载，先解除锁定，再解压
 
 从 [Releases](https://github.com/QYC1259/chi-desktop-pet/releases) 下载
-[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.5/chi-desktop-pet-standalone.zip)。
+[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.6.2/chi-desktop-pet-standalone.zip)。
 
 > ⚠️ **解压前先解除锁定，不然会弹「无法验证发布者」警告**：
 > 右键 zip → **属性** → 「常规」页最下方勾选 **解除锁定** → 确定，然后再解压。
@@ -115,8 +115,8 @@
 
 ```
 chi-desktop-pet/
-├─ 启动小叽.bat    ← 双击这个启动
-├─ 使用说明.txt
+├─ Start-Chi.bat    ← 双击这个启动
+├─ HowToUse.txt
 └─ app/            ← 程序本体和图片素材，不用管
 ```
 
@@ -130,13 +130,13 @@ chi-desktop-pet/
 
 ### 第 3 步：双击启动
 
-双击文件夹里的 **`启动小叽.bat`**，小叽就会出现在桌面上，托盘里也有她的图标。
+双击文件夹里的 **`Start-Chi.bat`**，小叽就会出现在桌面上，托盘里也有她的图标。
 （等价命令：在 `app` 文件夹里运行 `pythonw chi_pet_standalone.py`）
 
 ### 开机自启（可选）
 
 1. 按 `Win+R`，输入 `shell:startup` 回车，打开启动文件夹
-2. 右键 `启动小叽.bat` → 发送到 → 桌面快捷方式（或创建快捷方式），把快捷方式放进启动文件夹
+2. 右键 `Start-Chi.bat` → 发送到 → 桌面快捷方式（或创建快捷方式），把快捷方式放进启动文件夹
 3. 以后开机小叽就自己出来啦
 
 ### 覆盖升级
@@ -243,10 +243,10 @@ chi-desktop-pet/
 找到后可以把她拖到任务栏上常驻显示。如果还是没有，右键小叽看菜单里的「托盘状态」，
 或查看同文件夹下的 `tray_debug.log` 诊断日志——托盘失败也不会影响桌宠本体，右键小叽照样能打开面板。
 
-**双击「启动小叽.bat」没反应 / 新版起不来？**
+**双击「Start-Chi.bat」没反应 / 新版起不来？**
 多半是旧版还在后台跑：程序有单实例保护，第二个实例会直接退出（防止两个小叽把存档搞乱）。
 先从托盘图标或右键菜单退出旧版；找不到的话按 `Ctrl+Shift+Esc` 打开**任务管理器**，
-结束名为 **Python**（`pythonw.exe`）的进程，再重新双击 `启动小叽.bat`。
+结束名为 **Python**（`pythonw.exe`）的进程，再重新双击 `Start-Chi.bat`。
 
 **存档在哪？怎么迁移？**
 在 `app/` 文件夹里：`app/chi_save.json`（备份 `app/chi_save.bak.json`）。
@@ -256,7 +256,7 @@ chi-desktop-pet/
 **弹出「无法验证发布者」安全警告 / 杀毒软件拦截？**
 下载的 zip 带 Windows 的网络标记、程序又没有数字签名，就会弹这个警告——
 按[安装第 1 步](#第-1-步下载先解除锁定再解压)先对 zip「解除锁定」再解压，就不会弹了；
-已经弹了点「运行」即可。`启动小叽.bat` 只是切到 `app/` 并运行 Python 脚本，
+已经弹了点「运行」即可。`Start-Chi.bat` 只是切到 `app/` 并运行 Python 脚本，
 可以用记事本打开检查；源码 `app/chi_pet_standalone.py` 也是纯文本、纯标准库，
 不联网、不写注册表。确认无误后在杀毒软件里选择允许/添加信任；
 实在不放心，也可以不用 bat，在 `app/` 里打开终端手动运行 `pythonw chi_pet_standalone.py`。
