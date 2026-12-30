@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/%E9%9B%B6%E4%BE%9D%E8%B5%96-%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93-ff7aa2" alt="零依赖 · 纯标准库">
   <img src="https://img.shields.io/badge/license-MIT%20%28code%29-blue" alt="MIT (code)">
-  <img src="https://img.shields.io/badge/version-v8.2-ff7aa2" alt="version v8.2">
+  <img src="https://img.shields.io/badge/version-v8.3-ff7aa2" alt="version v8.3">
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 ## ✨ 功能
 
-### 🖥️ 系统托盘 + 精美面板（v8.2）
+### 🖥️ 系统托盘 + 精美面板（v8.2，v8.3 页签区可滚动）
 
 - 屏幕右下角有小叽的**托盘图标**，**左键单击直接弹出面板**（任务栏上方，520×680）
 - 面板顶部常驻：头像 / 等级 / 成长阶段 / 好感称号 / 经验条 / 🪙金币 / ⭐星星 / 心情，五维状态条**每秒刷新**

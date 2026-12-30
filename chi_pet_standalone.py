@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-小叽独立桌宠 v8.2 托盘面板版（60fps）
+小叽独立桌宠 v8.3 托盘面板版（60fps）
 纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
 
 功能一览：
@@ -1864,8 +1864,10 @@ class Pet:
                 pass
             self.dashboard = None
         self.ensure_day()
-        W, H = 520, 680
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        # 高 DPI 缩放下内容会变高：窗口尽量高（留任务栏边距），页签区可滚动兜底
+        W = 540
+        H = max(480, min(780, sh - 80))
         x = max(0, sw - W - 16)
         y = max(0, sh - H - 56)          # 任务栏上方
         win = tk.Toplevel(self.root)
@@ -1925,7 +1927,7 @@ class Pet:
                                   ("mood", "💗 心情", "#ff7aa2"),
                                   ("health", "🌿 健康", "#69db7c")):
             row = tk.Frame(stats, bg=THEME["card"])
-            row.pack(fill="x", padx=12, pady=2)
+            row.pack(fill="x", padx=12, pady=1)
             tk.Label(row, text=label, bg=THEME["card"], fg=THEME["ink"],
                      width=10, anchor="w",
                      font=(THEME["font"], 10)).pack(side="left")
@@ -1947,14 +1949,62 @@ class Pet:
                           command=lambda k=key: self._switch_dashboard_tab(k))
             b.pack(side="left", expand=True, fill="x", padx=3)
             refs["tab_btns"][key] = b
-        refs["content"] = tk.Frame(win, bg=THEME["bg"])
-        refs["content"].pack(fill="both", expand=True, padx=12, pady=(4, 12))
+        # ---- 页签内容区：canvas + 滚动条，内容再高也滚得到（高 DPI 防截断）----
+        outer = tk.Frame(win, bg=THEME["bg"])
+        outer.pack(fill="both", expand=True, padx=12, pady=(4, 12))
+        canvas = tk.Canvas(outer, bg=THEME["bg"], highlightthickness=0, bd=0)
+        scrollbar = tk.Scrollbar(
+            outer, orient="vertical", command=canvas.yview, width=10,
+            bd=0, relief="flat", highlightthickness=0,
+            bg=THEME["btn"], troughcolor=THEME["bg"],
+            activebackground=THEME["btn_hover"])
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(canvas, bg=THEME["bg"])
+        inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(
+            scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(
+            inner_id, width=e.width))
+        refs["content"] = inner
+        refs["content_canvas"] = canvas
+        refs["content_scrollbar"] = scrollbar
+        # 滚轮在面板任意位置都能滚页签区（关面板时解绑）
+        win.bind_all("<MouseWheel>", self._dashboard_wheel)
+        win.bind_all("<Button-4>", self._dashboard_wheel)
+        win.bind_all("<Button-5>", self._dashboard_wheel)
 
         self._build_dashboard_tab()
         self._refresh_dashboard()
         self.dashboard_after = win.after(1000, self._dashboard_tick)
 
+    def _dashboard_wheel(self, event):
+        """面板打开期间滚轮滚动页签区；只响应面板窗口内的滚轮。"""
+        win = self.dashboard
+        canvas = self.dashboard_refs.get("content_canvas")
+        if win is None or canvas is None:
+            return
+        try:
+            if not str(event.widget).startswith(str(win)):
+                return
+            if getattr(event, "num", None) == 4:
+                delta = -1
+            elif getattr(event, "num", None) == 5:
+                delta = 1
+            else:
+                delta = -1 if event.delta > 0 else 1
+            canvas.yview_scroll(delta * 3, "units")
+        except Exception:
+            pass
+
     def _close_dashboard(self):
+        if self.dashboard is not None:
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                try:
+                    self.dashboard.unbind_all(seq)
+                except Exception:
+                    pass
         if self.dashboard_after is not None and self.dashboard is not None:
             try:
                 self.dashboard.after_cancel(self.dashboard_after)
@@ -1983,14 +2033,21 @@ class Pet:
 
     def _switch_dashboard_tab(self, key):
         self.dashboard_tab = key
-        self._build_dashboard_tab()
+        self._build_dashboard_tab(reset_scroll=True)
         self._refresh_dashboard()
 
-    def _build_dashboard_tab(self):
+    def _build_dashboard_tab(self, reset_scroll=False):
         refs = self.dashboard_refs
         content = refs.get("content")
         if content is None:
             return
+        canvas = refs.get("content_canvas")
+        scroll_pos = 0.0
+        if canvas is not None and not reset_scroll:
+            try:
+                scroll_pos = canvas.yview()[0]
+            except Exception:
+                scroll_pos = 0.0
         for child in content.winfo_children():
             child.destroy()
         for key, b in refs.get("tab_btns", {}).items():
@@ -2085,6 +2142,13 @@ class Pet:
             quit_btn = self._dash_btn(content, "💤 让小叽回去睡觉（退出）",
                                       "quit", accent=True)
             quit_btn.pack(fill="x", padx=3, pady=(14, 0))
+        if canvas is not None:
+            try:
+                content.update_idletasks()
+                canvas.configure(scrollregion=canvas.bbox("all"))
+                canvas.yview_moveto(0.0 if reset_scroll else scroll_pos)
+            except Exception:
+                pass
 
     def _refresh_dashboard(self, rebuild=False):
         win = self.dashboard
