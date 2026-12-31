@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-小叽独立桌宠 v8.6.2（60fps）
+小叽独立桌宠 v8.7.1（60fps）
 纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
 
 功能一览：
@@ -20,6 +20,13 @@
 操作：单击摸头 / 连点生气 / 双击跳 / 拖动松手掉落 / 滚轮缩放 / 右键菜单
 - 托盘：左键打开精美面板（养成/一起玩/收集/设置全在里面），右键快捷菜单，双击显示/隐藏
 - 置顶开关：小叽和面板可取消置顶；鼠标穿透开关：点击穿过小叽（用托盘/面板关闭）
+- 入场/退场动画（v8.7，可开关）：启动时从屏幕右边缘走进来小跳挥手打招呼；
+  退出时挥手告别、变小消失再真正退出（退场中再点一次退出可立即退出）
+- 状态低提醒（v8.7，可开关）：饱腹/精力/清洁/心情/健康任一太低时她自己
+  气泡提醒（带冷却不刷屏）；这是她自身状态，不是任何时钟/定时提醒
+- v8.7.1 姿势跳动修复：气泡出现/消失不再把人物顶下去（窗口原点按气泡
+  尺寸反向补偿，人物画布在屏幕上的位置恒定）；22 种姿势按实测包围盒
+  统一脚底基准线+水平中心锚定，切换动作不上下窜
 """
 import os, sys, math, time, random, json, shutil, datetime, queue, threading
 if sys.platform != "win32":
@@ -43,6 +50,71 @@ SAVE_PATH = os.path.join(HERE, "chi_save.json")
 POSES = ("idle", "wave", "sleep", "jump", "blink", "walk1", "walk2", "heart",
          "swayl", "swayr", "dance", "read", "eat", "stretch", "surprise",
          "pout", "sit", "lie", "think", "cheer", "tea", "shy")
+
+# ---- v8.7.1 姿势锚点（修切换动作上下跳）----
+# 每张精灵图都是 480x480，但人物在画布里的位置并不完全一致：实测
+# （alpha>10 的非透明包围盒）底边在 471~474 之间漂、水平中心 sway
+# 两张偏了约 4px。旧版一律按图片左上角 (15,0) 绘制，切换姿势时
+# 人物就跟着包围盒漂移上下/左右窜（坐/躺/睡/看书的底边同样要落
+# 在同一条地面线，不能悬空也不能沉下去）。
+# POSE_BBOX: 姿势 -> (包围盒水平中心 cx, 包围盒底边行 bottom，均为
+# 480 画布坐标、bottom 为含像素行；flip 图 cx 用 479-cx 镜像)。
+POSE_BBOX = {
+    "idle": (239.0, 472), "wave": (239.5, 472), "sleep": (239.5, 472),
+    "jump": (239.5, 472), "blink": (239.5, 473), "walk1": (239.5, 473),
+    "walk2": (239.5, 473), "heart": (239.5, 473), "swayl": (235.5, 474),
+    "swayr": (243.0, 473), "dance": (239.0, 472), "read": (239.5, 471),
+    "eat": (239.0, 473), "stretch": (239.5, 473), "surprise": (239.5, 472),
+    "pout": (239.5, 473), "sit": (239.5, 472), "lie": (239.5, 473),
+    "think": (239.0, 472), "cheer": (239.5, 472), "tea": (239.5, 472),
+    "shy": (239.0, 472),
+}
+SPRITE_CANVAS = 480
+GROUND_BOTTOM = 474     # 统一地面线：包围盒底边（不含行）对齐到源图 474
+
+
+def pose_bbox(pose, facing):
+    """姿势包围盒 (cx, bottom)；朝左（flip 图）时 cx 镜像。"""
+    cx, bottom = POSE_BBOX.get(pose, (239.5, 472))
+    if facing < 0:
+        cx = (SPRITE_CANVAS - 1) - cx
+    return cx, bottom
+
+
+def pose_draw_xy(pose, facing, img_h, pet_w, pet_h):
+    """算姿势图在人物画布里的绘制左上角 (x, y)，纯函数方便测试。
+
+    锚点 = 水平中心对齐画布中心 (15+pet_w/2)、包围盒底边对齐统一
+    地面线（pet_h 按正常体型算，退场变小时 img_h 变小、地面线不变，
+    她是向脚底缩下去而不是向图片底边缩）。跳跃/入场小跳的离地高度
+    由窗口位置偏移（jy/hop）负责，不在这里，姿势本身不带离地量。
+    """
+    scale = img_h / SPRITE_CANVAS
+    cx, bottom = pose_bbox(pose, facing)
+    center_x = 15 + pet_w / 2
+    ground_y = pet_h - (SPRITE_CANVAS - GROUND_BOTTOM) * (pet_h / SPRITE_CANVAS)
+    return (center_x - (cx + 0.5) * scale,
+            ground_y - (bottom + 1) * scale)
+
+
+def window_origin(canvas_x, canvas_y, canvas_w, bubble_size):
+    """算根窗口左上角，纯函数方便测试（v8.7.1 气泡顶移修复）。
+
+    self.x/self.y 定义为人物画布左上角在屏幕上的位置。气泡 pack 进
+    窗口后窗口变高（气泡在上、画布被顶下去一个气泡高）、气泡比画布
+    宽时窗口变宽且画布居中右移；旧版每帧把根窗口钉在 (x, y)，所以
+    一冒气泡人物就往下沉一截（在任务栏边上甚至沉到任务栏后面只剩
+    头），气泡消失又弹回去——这正是“做动作往下移、做完又回去”的
+    主因（动作大多伴随气泡）。这里按气泡尺寸反向补偿原点，让画布
+    在屏幕上的位置与气泡有无/大小无关。bubble_size=None 表示无气泡。
+    气泡 pack 带 pady=(0,1)，所以纵向多补偿 1px。
+    """
+    if not bubble_size:
+        return canvas_x, canvas_y
+    bw, bh = bubble_size
+    root_w = max(canvas_w, bw)
+    return (canvas_x - (root_w - canvas_w) / 2,
+            canvas_y - (bh + 1))
 
 PHRASES = {
     "morning": ["早上好呀！", "新的一天开始啦", "吃早饭了吗？", "今天也要加油哦"],
@@ -262,7 +334,8 @@ def mood_emoji(mood):
 def default_save():
     return {"affection": 0, "height": 190, "follow": False,
             "particles": True, "sit_window": False, "topmost": True,
-            "click_through": False, "feeds": 0, "pats": 0,
+            "click_through": False, "entrance_animation": True,
+            "low_stat_reminders": True, "feeds": 0, "pats": 0,
             "pomodoros": 0, "best_score": 0, "stars": 0, "stars_earned": 0,
             "rps_w": 0, "rps_l": 0, "rps_d": 0, "fetch_count": 0,
             "hide_found": 0, "parties": 0, "fortunes": 0, "combo_best": 0,
@@ -279,7 +352,34 @@ def default_save():
             "quests_claimed": 0, "toys_used": 0, "events": 0}
 
 
+def migrate_legacy_save(save_path=SAVE_PATH):
+    """v8.7：自动迁移旧位置存档。旧版（v8.2 以前）存档在程序根目录，
+    新版在 app/ 里；用户把新版解压覆盖到旧文件夹时，根目录的
+    chi_save.json 就在 app 的上一级。app 里还没有存档而上一级有时，
+    复制过来（不删旧的），免得用户手动搬、更不会丢进度。
+    只在程序确实位于 app/ 子文件夹时才看上一级，避免源码平铺运行时误拿。
+    返回是否迁移了。"""
+    try:
+        here = os.path.dirname(os.path.abspath(save_path))
+        if os.path.basename(here) != "app":
+            return False
+        if os.path.exists(save_path):
+            return False
+        legacy = os.path.join(os.path.dirname(here), "chi_save.json")
+        if not os.path.exists(legacy):
+            return False
+        shutil.copyfile(legacy, save_path)
+        legacy_bak = legacy.replace(".json", ".bak.json")
+        bak = save_path.replace(".json", ".bak.json")
+        if os.path.exists(legacy_bak) and not os.path.exists(bak):
+            shutil.copyfile(legacy_bak, bak)
+        return True
+    except Exception:
+        return False
+
+
 def load_save():
+    migrate_legacy_save(SAVE_PATH)
     data = default_save()
     raw = None
     for path in (SAVE_PATH, SAVE_PATH.replace(".json", ".bak.json")):
@@ -350,6 +450,133 @@ def click_through_exstyle(exstyle, enabled):
         return exstyle | CLICK_THROUGH_BITS
     return exstyle & ~WS_EX_TRANSPARENT
 
+# ================= v8.7 入场 / 退场 / 状态低提醒（纯逻辑，可单测）=================
+# 注意：入场/退场都不用窗口 alpha 淡入淡出——tkinter 的 -alpha 与
+# -transparentcolor 品红键控在 Windows 上会互相冲（分层窗口属性二选一），
+# 容易重现 v8.6 的品红底。走入/小跳/挥手/变小全靠位置与姿势，透明色不动。
+ENTRANCE_DURATION = 2.2     # 秒：走入 0-1.0 → 小跳 1.0-1.4 → 挥手 1.4-2.2
+EXIT_DURATION = 1.6         # 秒：挥手告别 0-0.8 → 变小消失 0.8-1.6
+ENTRANCE_GREET_AT = 1.35    # 走到位置后才冒打招呼气泡（不在屏幕外说话）
+
+def _clamp01(v):
+    return max(0.0, min(1.0, float(v)))
+
+def ease_out_cubic(p):
+    """入场走入的缓动：起步快、到位慢，像自己走过来停下。"""
+    p = _clamp01(p)
+    return 1.0 - (1.0 - p) ** 3
+
+def entrance_frame(elapsed):
+    """入场动画在 elapsed 秒时的 (阶段, 姿势, 走入进度0-1, 跳跃高度px)。
+    走入进度指从屏幕右边缘外到目标位置的插值比例（已缓动）。"""
+    t = max(0.0, float(elapsed))
+    if t < 1.0:                       # 从右边缘走进来，两帧走路交替
+        return ("walk", "walk1" if int(t / 0.18) % 2 == 0 else "walk2",
+                ease_out_cubic(t / 1.0), 0)
+    if t < 1.4:                       # 到位小跳一下（抛物线）
+        p = (t - 1.0) / 0.4
+        return ("hop", "jump", 1.0, int(math.sin(p * math.pi) * 26))
+    if t < ENTRANCE_DURATION:         # 挥手打招呼
+        return ("wave", "wave", 1.0, 0)
+    return ("done", "idle", 1.0, 0)
+
+def exit_frame(elapsed):
+    """退场动画在 elapsed 秒时的 (阶段, 姿势, 体型比例)。
+    挥手告别后逐档变小（预生成缩放图），任何位置都能播，不用走到屏幕边。"""
+    t = max(0.0, float(elapsed))
+    if t < 0.8:
+        return ("wave", "wave", 1.0)
+    if t < EXIT_DURATION:
+        p = (t - 0.8) / (EXIT_DURATION - 0.8)
+        # 1.0 → 0.22 线性变小；绘制时按档位取预生成图，避免每帧重缩放
+        return ("shrink", "wave" if p < 0.45 else "cheer", 1.0 - 0.78 * p)
+    return ("done", "idle", 0.0)
+
+EXIT_SCALES = (0.88, 0.76, 0.64, 0.52, 0.40, 0.30, 0.22)
+
+def exit_scale_index(scale):
+    """体型比例 → EXIT_SCALES 档位下标（取最接近且不大于当前比例的一档）。"""
+    for i, s in enumerate(EXIT_SCALES):
+        if scale >= s:
+            return i
+    return len(EXIT_SCALES) - 1
+
+# 状态低提醒：key -> (名字, 提醒阈值, 恢复阈值, 姿势, 台词轮换)
+# 健康由四项派生且保底 30，所以健康阈值定 45（avg<21 才触发），
+# 否则 <30 永远不触发；恢复阈值比提醒阈值高一截（迟滞），
+# 状态在阈值附近来回跳时不会反复重置冷却刷屏。
+LOW_STAT_DEFS = {
+    "hunger": ("饱腹", 30, 42, "pout", (
+        "肚子咕咕叫啦……想吃点东西",
+        "有点饿了，喂我吃团子嘛",
+        "肚子空空的，面板里喂我一下嘛",
+        "想吃草莓蛋糕……肚子在抗议啦",
+    )),
+    "energy": ("精力", 30, 42, "sleep", (
+        "眼皮好重……想睡一会儿",
+        "有点困啦，让我睡觉恢复一下嘛",
+        "精力快见底了，想躺一会儿",
+        "哈欠连天……面板里让我睡觉嘛",
+    )),
+    "cleanliness": ("清洁", 30, 42, "shy", (
+        "身上灰灰的，想洗个香香的澡",
+        "有点脏啦，帮我洗澡嘛",
+        "头发都打结了……想洗澡",
+        "灰尘小点都冒出来了，洗澡洗澡",
+    )),
+    "mood": ("心情", 30, 42, "pout", (
+        "心情有点低落，陪我玩会儿嘛",
+        "摸摸我嘛，有点不开心",
+        "有点没精神，陪我玩个小游戏吧",
+        "心里闷闷的，逗我开心一下嘛",
+    )),
+    "health": ("健康", 45, 54, "sit", (
+        "有点没精神……把我照顾好一点嘛",
+        "身体软绵绵的，吃饱睡好洗香香就会好啦",
+        "状态不太好，陪我慢慢恢复嘛",
+    )),
+}
+LOW_REMIND_COOLDOWN = 8 * 60        # 同一状态两次提醒至少间隔 8 分钟
+LOW_REMIND_SEVERE_COOLDOWN = 4 * 60  # 严重低（<15 / 健康<38）间隔减半
+LOW_REMIND_GLOBAL_GAP = 90          # 任意两次状态提醒至少间隔 90 秒
+LOW_SEVERE = {"hunger": 15, "energy": 15, "cleanliness": 15,
+              "mood": 15, "health": 38}
+
+def low_stat_candidates(values):
+    """低于提醒阈值的状态，按严重程度排序返回 [(比例, key, 值)]。
+    比例=值/阈值，越小越严重——多状态同时低时优先提醒最严重的那个；
+    健康阈值高，用比例比才不会把具体状态（饿/困/脏）挤掉。"""
+    out = []
+    for key, (_name, threshold, _recover, _pose, _lines) in LOW_STAT_DEFS.items():
+        value = float(values.get(key, 100))
+        if value < threshold:
+            out.append((value / threshold, key, value))
+    out.sort()
+    return out
+
+def pick_low_stat(values, last_reminded, last_any, now):
+    """挑一个现在该提醒的状态 key，没有返回 None（纯函数）。
+    last_reminded: {key: 上次提醒时间}；last_any: 上次任意状态提醒时间。
+    全局间隔没到、或候选都在各自冷却里，都不提醒。"""
+    if now - last_any < LOW_REMIND_GLOBAL_GAP:
+        return None
+    for _ratio, key, value in low_stat_candidates(values):
+        cooldown = (LOW_REMIND_SEVERE_COOLDOWN
+                    if value < LOW_SEVERE[key] else LOW_REMIND_COOLDOWN)
+        if now - last_reminded.get(key, -1e18) >= cooldown:
+            return key
+    return None
+
+def low_stat_recovered(values, last_reminded):
+    """返回已恢复到恢复阈值以上、可以清掉冷却的状态 key 列表。
+    清掉后下次再掉到阈值以下能立刻提醒，不用等旧冷却走完。"""
+    out = []
+    for key in list(last_reminded):
+        _name, _threshold, recover, _pose, _lines = LOW_STAT_DEFS[key]
+        if float(values.get(key, 100)) >= recover:
+            out.append(key)
+    return out
+
 # ================= v8 主题 =================
 THEME = {
     "bg": "#fff7f9", "card": "#ffffff", "ink": "#7a4a5a", "title": "#d6336c",
@@ -401,6 +628,8 @@ TRAY_MENU = [
     ("check:particles", "季节粒子"),
     ("check:topmost", "置顶显示"),
     ("check:click_through", "鼠标穿透（用托盘关闭）"),
+    ("check:entrance_animation", "入场/退场动画"),
+    ("check:low_stat_reminders", "状态低时提醒我"),
     ("-", ""),
     ("quit", "退出小叽"),
 ]
@@ -415,6 +644,7 @@ def dashboard_actions():
             "shop", "quests", "diary", "achievements", "album",
             "toggle_follow", "toggle_sit", "toggle_particles", "toggle_visible",
             "toggle_topmost", "toggle_click_through",
+            "toggle_entrance", "toggle_low_reminders",
             "size_down", "size_up", "pomo_cancel", "home", "perform", "quit",
             "status", "tray_status"]
     acts += [f"feed:{k}" for k in FOOD_ITEMS]
@@ -733,6 +963,8 @@ class Pet:
         self.sit_window = bool(self.save.get("sit_window"))
         self.topmost = bool(self.save.get("topmost", True))
         self.click_through = bool(self.save.get("click_through", False))
+        self.entrance_animation = bool(self.save.get("entrance_animation", True))
+        self.low_stat_reminders = bool(self.save.get("low_stat_reminders", True))
         self.facing = 1
         self.state = "idle"
         self.state_until = 0
@@ -751,6 +983,10 @@ class Pet:
         self.next_phrase = time.time() + random.uniform(30, 60)
         self.bubble_until = 0
         self.bubble_queue = []
+        self.bubble_shown = False   # v8.7.1：气泡是否在窗口里（原点补偿用）
+        self.bubble_size = (0, 0)   # 最近一次气泡画布尺寸 (w, h)
+        self._bob = 0               # 最近一帧呼吸起伏（即时重定位窗口用）
+        self._jy = 0                # 最近一帧跳跃偏移
         self.particles = []       # [x,y,vy,life,char,color]
         self.ambient = []         # 季节粒子 [x,y,vx,vy,char,color]
         self.pomodoro_end = None
@@ -777,6 +1013,19 @@ class Pet:
         self.last_tick = time.time()
         self.next_event = time.time() + random.uniform(1200, 2400)
         self.next_autosave = time.time() + 60
+        # ---- v8.7 入场/退场/状态低提醒 ----
+        self.entrance = None        # {"start","from_x","to_x","y","greeted"}
+        self.exiting = False
+        self.exit_start = 0
+        self.exit_scale = 1.0
+        self._exit_hearts = False
+        self.exit_imgs = {}         # (pose, facing, 档位) -> 缩小图，退场时预生成
+        self._quit_done = False
+        self._greeting = ""
+        self.last_low_reminded = {}  # key -> 上次提醒时间（冷却）
+        self.last_low_any = 0
+        self.low_line_idx = {}       # key -> 台词轮换下标
+        self.next_low_check = time.time() + 18  # 启动后先打招呼，稍后再查状态
         self.windows = {}
         self.dashboard = None
         self.dashboard_w = 700
@@ -798,7 +1047,7 @@ class Pet:
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         self.floor = sh - self.h - 70
         self.x, self.y = sw - self.w - 70, self.floor
-        root.geometry(f"+{int(self.x)}+{int(self.y)}")
+        self._place_window()
 
         # v8.6：root/气泡/canvas 全绑——以前只有 canvas，点在气泡区/边缘是死区，
         # 关穿透后很难选中拖动
@@ -816,9 +1065,32 @@ class Pet:
                 self.click_through = False
         greet = {"morning": "早上好呀！", "noon": "中午好呀！",
                  "evening": "晚上好呀！", "night": "这么晚还没睡呀"}[self.daypart()]
-        self.say(f"{greet}我是小叽，Lv.{self.level()}「{stage_of(self.level())[1]}」"
-                 + ("（鼠标穿透中，用托盘关闭）" if self.click_through else ""))
-        self.set_state("wave", 1.8)
+        self._greeting = (f"{greet}我是小叽，Lv.{self.level()}"
+                          f"「{stage_of(self.level())[1]}」"
+                          + ("（鼠标穿透中，用托盘关闭）"
+                             if self.click_through else ""))
+        if self.entrance_animation:
+            # v8.7 入场：先藏到屏幕右边缘外，tick 里走进来→小跳→挥手，
+            # 走到位置才冒打招呼气泡；托盘/面板照常可用，不阻塞。
+            # 置顶/穿透设置不影响（只动位置和姿势，不动窗口属性）。
+            now = time.time()
+            self.entrance = {"start": now, "from_x": sw + 10,
+                             "to_x": self.x, "y": self.y, "greeted": False}
+            self.x = sw + 10
+            self.facing = -1          # 朝左走进来
+            self.state = "walk1"
+            self.state_until = 0
+            self.wander = None
+            self.next_action = now + ENTRANCE_DURATION + 6
+            self.next_phrase = now + ENTRANCE_DURATION + 45
+            self.next_low_check = now + ENTRANCE_DURATION + 16
+            self._place_window()
+            # 看门狗：万一 tick 卡住，入场也必须结束、她必须落在屏幕内
+            root.after(int((ENTRANCE_DURATION + 1.5) * 1000),
+                       self._finish_entrance)
+        else:
+            self.say(self._greeting)
+            self.set_state("wave", 1.8)
         root.protocol("WM_DELETE_WINDOW", self.quit)
         # ---- v8 系统托盘 ----
         self.visible = True
@@ -841,12 +1113,17 @@ class Pet:
         self.save.update(height=self.height, follow=self.follow,
                          particles=self.particles_on, sit_window=self.sit_window,
                          topmost=self.topmost, click_through=self.click_through,
+                         entrance_animation=self.entrance_animation,
+                         low_stat_reminders=self.low_stat_reminders,
                          mood=int(self.mood), accessory=self.accessory,
                          hunger=int(self.hunger), energy=int(self.energy),
                          cleanliness=int(self.cleanliness))
         try:
-            with open(SAVE_PATH, "w", encoding="utf-8") as f:
+            # 原子写：先写临时文件再替换，退场/被强杀时也不会写坏存档
+            tmp = SAVE_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.save, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, SAVE_PATH)
         except Exception:
             pass
 
@@ -877,8 +1154,15 @@ class Pet:
         self.floor = self.root.winfo_screenheight() - self.h - 70
 
     def resize(self, h):
+        if self.exiting:
+            return
         self.height = max(90, min(380, h))
         self.apply()
+        if self.entrance:   # 入场中缩放：目标位置跟着新体型夹回屏幕内
+            sw = self.root.winfo_screenwidth()
+            self.entrance["to_x"] = max(0, min(self.entrance["to_x"],
+                                               max(0, sw - self.w)))
+            self.entrance["y"] = self.floor
         self.persist()
 
     def set_state(self, s, sec=0):
@@ -888,14 +1172,29 @@ class Pet:
     def say(self, text, sec=3.5):
         self.bubble_queue.append((text, sec))
 
+    def _place_window(self):
+        """把根窗口放到让人物画布落在 (x+lean_x, y+lean_y+bob+jy) 的位置。
+        气泡在窗口里时按气泡尺寸反向补偿（见 window_origin），气泡
+        出现/消失/换大小的当帧就调用，人物一像素都不被顶动。"""
+        ox, oy = window_origin(
+            self.x + self.lean_x,
+            self.y + self.lean_y + self._bob + self._jy,
+            self.w + 30,
+            self.bubble_size if self.bubble_shown else None)
+        self.root.geometry(f"+{int(round(ox))}+{int(round(oy))}")
+
     def _show_bubble(self, now):
         if self.bubble_until and now > self.bubble_until:
             self.bubble.pack_forget()
             self.bubble_until = 0
+            self.bubble_shown = False
+            self._place_window()
         if not self.bubble_until and self.bubble_queue:
             text, sec = self.bubble_queue.pop(0)
             self._draw_bubble(text)
             self.bubble.pack(side="top", pady=(0, 1))
+            self.bubble_shown = True
+            self._place_window()
             self.bubble_until = now + sec
 
     def _draw_bubble(self, text):
@@ -914,6 +1213,7 @@ class Pet:
         w, lh = tw + 26, fnt.metrics("linespace") + 2
         h = lh * len(lines) + 18
         c = self.bubble
+        self.bubble_size = (w, h + 9)
         c.configure(width=w, height=h + 9)
         c.delete("all")
         rounded_rect(c, 2, 2, w - 2, h, 11, fill="#ffffff", outline=THEME["border"], width=1.5)
@@ -995,6 +1295,10 @@ class Pet:
 
     # ---------------- 交互 ----------------
     def press(self, e):
+        if self.exiting:
+            return
+        if self.entrance:
+            self._cancel_entrance()   # 入场中抓住她：停在原地，不跟动画打架
         self.drag = (e.x_root - self.x, e.y_root - self.y)
         self.press_xy = (e.x_root, e.y_root)
         self.moved = False
@@ -1252,11 +1556,213 @@ class Pet:
                 pass
 
     def home(self):
+        self.entrance = None
         self.sit_window = False
         self.x = self.root.winfo_screenwidth() - self.w - 70
         self.y = self.floor
         self.falling = False
         self.persist()
+
+    # ---- v8.7 入场 / 退场 / 状态低提醒 ----
+    def toggle_entrance(self):
+        self.entrance_animation = not self.entrance_animation
+        if not self.entrance_animation and self.entrance:
+            self._finish_entrance()   # 关掉时正在入场：直接落位，不卡半路
+        self.say("入场/退场动画开啦" if self.entrance_animation
+                 else "入场/退场动画关啦，我直接出现/消失")
+        self.persist()
+        self._sync_tray()
+
+    def toggle_low_reminders(self):
+        self.low_stat_reminders = not self.low_stat_reminders
+        if self.low_stat_reminders:
+            self.last_low_any = 0
+            self.next_low_check = time.time() + 3
+        self.say("状态低的时候我会提醒你啦" if self.low_stat_reminders
+                 else "好啦，状态低我也不吭声了")
+        self.persist()
+        self._sync_tray()
+
+    def _finish_entrance(self):
+        """入场结束（或看门狗兜底）：落到目标位置，补打招呼。幂等。"""
+        ent, self.entrance = self.entrance, None
+        if ent is None:
+            return
+        sw = self.root.winfo_screenwidth()
+        self.x = max(0, min(ent["to_x"], max(0, sw - self.w)))
+        self.y = ent["y"]
+        self.facing = 1
+        self.set_state("wave", 1.6)
+        if not ent["greeted"]:
+            self.say(self._greeting)
+        self.hearts(6)
+
+    def _cancel_entrance(self):
+        """入场中被用户抓住/操作：停在当前位置（夹回屏幕内），不 yank 回去。"""
+        ent, self.entrance = self.entrance, None
+        if ent is None:
+            return
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        self.x = max(0, min(self.x, max(0, sw - self.w)))
+        self.y = max(0, min(self.y, max(0, sh - self.h)))
+        self.facing = 1
+        if not ent["greeted"]:
+            self.say(self._greeting)
+
+    def update_entrance(self, now):
+        """推进一帧入场动画；进行中返回 True（tick 跳过其它移动逻辑）。"""
+        ent = self.entrance
+        if ent is None:
+            return False
+        elapsed = now - ent["start"]
+        phase, pose, progress, hop = entrance_frame(elapsed)
+        if phase == "done":
+            self._finish_entrance()
+            return False
+        self.state = pose
+        self.state_until = 0
+        self.x = ent["from_x"] + (ent["to_x"] - ent["from_x"]) * progress
+        self.y = ent["y"] - hop
+        self.facing = -1 if phase == "walk" else 1
+        if not ent["greeted"] and elapsed >= ENTRANCE_GREET_AT:
+            ent["greeted"] = True
+            self.say(self._greeting)
+            self.hearts(6)
+        return True
+
+    def _start_exit(self):
+        """开始退场动画：先存档、关面板、挥手告别，播完才真正退出。"""
+        if self.entrance:
+            self._finish_entrance()   # 入场中就退出：先落位再告别，不在屏外消失
+        self.exiting = True
+        self.exit_start = time.time()
+        self.exit_scale = 1.0
+        self._exit_hearts = False
+        self.persist()                # 存档先保存，动画期间出事也不丢
+        self.drag = None
+        self.wander = None
+        self.fetch = None
+        self.hide = None
+        self.game = None
+        self.party_end = 0
+        self.falling = False
+        self._close_dashboard()
+        for win in list(self.windows.values()):
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        self.windows = {}
+        # 预生成变小用的缩放图（wave/cheer × 当前朝向 × 7 档），
+        # 退场每帧只换图不重缩放，60fps 不卡
+        self.exit_imgs = {}
+        old_eff = getattr(self, "eff_height", self.height)
+        try:
+            for pose in ("wave", "cheer"):
+                for i, scale in enumerate(EXIT_SCALES):
+                    self.eff_height = max(20, int(old_eff * scale))
+                    self.exit_imgs[(pose, self.facing, i)] = \
+                        self.scaled(self.bases[(pose, self.facing)])
+        finally:
+            self.eff_height = old_eff
+        # 清掉排队气泡，告别话立刻说
+        self.bubble_queue = []
+        self.bubble_until = 0
+        self.bubble_shown = False
+        try:
+            self.bubble.pack_forget()
+            self._place_window()   # 气泡摘掉当帧就补偿，告别前不跳一下
+        except Exception:
+            pass
+        self.say(random.choice(["拜拜啦，下次见！", "我回去睡觉啦，晚安~",
+                                "下次再一起玩哦，拜拜！",
+                                "我走啦，记得想我哦"]), EXIT_DURATION + 0.4)
+        self.set_state("wave", EXIT_DURATION)
+        self.hearts(8)
+        # 看门狗：动画逻辑万一卡住，也保证干净退出、托盘图标移除
+        try:
+            self.root.after(int((EXIT_DURATION + 1.2) * 1000),
+                            self._finish_quit)
+        except Exception:
+            pass
+
+    def update_exit(self, now):
+        """推进一帧退场动画；进行中返回 True，播完真正退出。"""
+        if not self.exiting:
+            return False
+        phase, pose, scale = exit_frame(now - self.exit_start)
+        if phase == "done":
+            self._finish_quit()
+            return False
+        self.state = pose
+        self.state_until = 0
+        self.exit_scale = scale
+        if phase == "shrink" and not self._exit_hearts:
+            self._exit_hearts = True
+            self.hearts(10)
+        return True
+
+    def _finish_quit(self):
+        """真正退出：存档 → 移除托盘图标 → 销毁窗口。幂等，重复调用无害。"""
+        if self._quit_done:
+            return
+        self._quit_done = True
+        self.exiting = False
+        self.persist()
+        tray = getattr(self, "tray", None)
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _stat_values(self):
+        return {"hunger": self.hunger, "energy": self.energy,
+                "cleanliness": self.cleanliness, "mood": self.mood,
+                "health": health_of(self.hunger, self.energy,
+                                    self.cleanliness, self.mood)}
+
+    def check_low_stats(self, now):
+        """状态低提醒检查（tick 里每几秒调一次）。
+        她自身五维状态太低时气泡提醒，带每状态冷却+全局间隔不刷屏；
+        睡觉/游戏/学习/专注/隐藏/入场退场时不打扰，之后再查。"""
+        if now < self.next_low_check:
+            return
+        if not self.low_stat_reminders:
+            self.next_low_check = now + 30
+            return
+        busy = (self.exiting or self.entrance or self.sleeping or self.game
+                or self.hide or self.fetch or self.party_end or self.drag
+                or self.study_end
+                or (self.pomodoro_end and self.pomodoro_kind == "focus")
+                or not getattr(self, "visible", True))
+        if busy:
+            self.next_low_check = now + 20
+            return
+        if self.bubble_until > now or self.bubble_queue:
+            self.next_low_check = now + 15   # 正在说话，等她说完再提醒
+            return
+        values = self._stat_values()
+        for key in low_stat_recovered(values, self.last_low_reminded):
+            del self.last_low_reminded[key]  # 恢复了：清冷却，下次低了立刻说
+        key = pick_low_stat(values, self.last_low_reminded,
+                            self.last_low_any, now)
+        self.next_low_check = now + 30
+        if key is None:
+            return
+        _name, _thr, _rec, pose, lines = LOW_STAT_DEFS[key]
+        idx = self.low_line_idx.get(key, 0)
+        self.low_line_idx[key] = idx + 1
+        self.say(lines[idx % len(lines)], 4.5)
+        if self.state in ("idle", "swayl", "swayr", "blink", "sit"):
+            self.set_state(pose, 2.6)
+        self.last_low_reminded[key] = now
+        self.last_low_any = now
+        self.next_phrase = max(self.next_phrase, now + 75)  # 别和闲聊台词叠
 
     def feed(self, food):
         name, price, hunger_gain, mood_gain, _health, aff, pose, line, _stage = FOOD_ITEMS[food]
@@ -1520,12 +2026,13 @@ class Pet:
         self.bump_mood(5)
         self.persist()
 
-    def draw_accessory(self, c):
+    def draw_accessory(self, c, dx=0, dy=0):
         if not self.accessory:
             return
-        cx, w, h = 15 + self.w / 2, self.w, self.h
+        # dx/dy 是姿势锚点校正量，装扮跟着人物一起移，不飘
+        cx, w, h = 15 + self.w / 2 + dx, self.w, self.h
         if self.accessory == "bow":
-            bx, by = cx + self.facing * w * 0.20, h * 0.10
+            bx, by = cx + self.facing * w * 0.20, h * 0.10 + dy
             r = w * 0.11
             c.create_polygon(bx, by, bx - r * 1.5, by - r, bx - r * 1.5, by + r,
                              fill="#ff5c8a", outline="#d6336c")
@@ -1535,13 +2042,13 @@ class Pet:
                           fill="#ff8fab", outline="#d6336c")
         elif self.accessory == "catears":
             for sgn in (-1, 1):
-                ex, ey, r = cx + sgn * w * 0.21, h * 0.10, w * 0.13
+                ex, ey, r = cx + sgn * w * 0.21, h * 0.10 + dy, w * 0.13
                 c.create_polygon(ex - r, ey + r * 0.6, ex + sgn * r * 0.2, ey - r * 1.3,
                                  ex + r, ey + r * 0.6, fill="#f5e6c8", outline="#c9a86a")
                 c.create_polygon(ex - r * 0.45, ey + r * 0.35, ex + sgn * r * 0.15, ey - r * 0.7,
                                  ex + r * 0.45, ey + r * 0.35, fill="#ffb3c6", outline="")
         elif self.accessory == "crown":
-            cw, cy = w * 0.34, h * 0.075
+            cw, cy = w * 0.34, h * 0.075 + dy
             pts = [cx - cw / 2, cy + h * 0.07, cx - cw / 2, cy,
                    cx - cw / 4, cy + h * 0.035, cx, cy - h * 0.03,
                    cx + cw / 4, cy + h * 0.035, cx + cw / 2, cy,
@@ -1550,7 +2057,7 @@ class Pet:
             c.create_oval(cx - 4, cy + h * 0.03, cx + 4, cy + h * 0.03 + 8,
                           fill="#ff5c8a", outline="")
         elif self.accessory == "glasses":
-            gy, r = h * 0.30, w * 0.115
+            gy, r = h * 0.30 + dy, w * 0.115
             for sgn in (-1, 1):
                 gx = cx + sgn * w * 0.145
                 c.create_oval(gx - r, gy - r, gx + r, gy + r, outline="#495057", width=3)
@@ -2335,7 +2842,11 @@ class Pet:
                  "toggle_visible"),
                 (("✓ " if self.topmost else "") + "置顶显示", "toggle_topmost"),
                 (("✓ " if self.click_through else "") + "鼠标穿透（用托盘关闭）",
-                 "toggle_click_through")], 2)
+                 "toggle_click_through"),
+                (("✓ " if self.entrance_animation else "") + "入场/退场动画",
+                 "toggle_entrance"),
+                (("✓ " if self.low_stat_reminders else "") + "状态低时提醒我",
+                 "toggle_low_reminders")], 2)
             self._dash_section(content, f"📏 大小（当前 {self.height}）")
             self._dash_grid(content, [("➖ 变小", "size_down"),
                                       ("➕ 变大", "size_up")], 2)
@@ -2399,6 +2910,8 @@ class Pet:
 
     def _dashboard_dispatch(self, action):
         """面板按钮统一入口；每个 dashboard_actions() 都有处理。"""
+        if self.exiting and action != "quit":
+            return True
         if action.startswith("feed:"):
             self.feed(action[5:])
         elif action.startswith("toy:"):
@@ -2426,6 +2939,8 @@ class Pet:
                 "toggle_visible": self.toggle_visible,
                 "toggle_topmost": self.toggle_topmost,
                 "toggle_click_through": self.toggle_click_through,
+                "toggle_entrance": self.toggle_entrance,
+                "toggle_low_reminders": self.toggle_low_reminders,
                 "size_down": lambda: self.resize(self.height - 20),
                 "size_up": lambda: self.resize(self.height + 20),
                 "pomo_cancel": self.cancel_pomodoro,
@@ -2447,6 +2962,8 @@ class Pet:
 
     # ---------------- 菜单 ----------------
     def show_menu(self, e):
+        if self.exiting:
+            return
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="🌸 打开面板", command=self.open_dashboard)
         lv, into, need = level_from_xp(self.save.get("xp", 0))
@@ -2530,6 +3047,10 @@ class Pet:
         m.add_command(label=("✓ " if self.topmost else "") + "置顶显示", command=self.toggle_topmost)
         m.add_command(label=("✓ " if self.click_through else "") + "鼠标穿透（用托盘关闭）",
                       command=self.toggle_click_through)
+        m.add_command(label=("✓ " if self.entrance_animation else "") + "入场/退场动画",
+                      command=self.toggle_entrance)
+        m.add_command(label=("✓ " if self.low_stat_reminders else "") + "状态低时提醒我",
+                      command=self.toggle_low_reminders)
         size = tk.Menu(m, tearoff=0)
         for label, h in [("小", 130), ("中", 190), ("大", 260), ("特大", 340)]:
             size.add_command(label=label, command=lambda h=h: self.resize(h))
@@ -2550,7 +3071,11 @@ class Pet:
                                      "sit_window": self.sit_window,
                                      "particles": self.particles_on,
                                      "topmost": self.topmost,
-                                     "click_through": self.click_through}
+                                     "click_through": self.click_through,
+                                     "entrance_animation":
+                                         self.entrance_animation,
+                                     "low_stat_reminders":
+                                         self.low_stat_reminders}
 
     def toggle_visible(self):
         self.visible = not self.visible
@@ -2563,6 +3088,8 @@ class Pet:
             self.root.withdraw()
 
     def _tray_dispatch(self, action):
+        if self.exiting and action != "quit":
+            return True   # 退场中只接受再点一次退出（立即退出），其它忽略
         table = {
             "open_dashboard": self.open_dashboard,
             "toggle_visible": self.toggle_visible,
@@ -2585,6 +3112,8 @@ class Pet:
             "check:particles": self.toggle_particles,
             "check:topmost": self.toggle_topmost,
             "check:click_through": self.toggle_click_through,
+            "check:entrance_animation": self.toggle_entrance,
+            "check:low_stat_reminders": self.toggle_low_reminders,
             "quit": self.quit,
         }
         fn = table.get(action)
@@ -2607,12 +3136,19 @@ class Pet:
             pass
 
     def quit(self):
-        self.persist()
-        try:
-            self.tray.stop()
-        except Exception:
-            pass
-        self.root.destroy()
+        """退出入口（托盘/面板/右键菜单/关窗口都走这里）。
+        开着入场/退场动画且她可见时先播退场动画再真正退出；
+        退场中再点一次退出 = 立即退出（强制路径，绝不卡死）；
+        她被隐藏或动画关掉时直接退出，和旧版一样。"""
+        if self._quit_done:
+            return
+        if self.exiting:
+            self._finish_quit()
+            return
+        if self.entrance_animation and getattr(self, "visible", True):
+            self._start_exit()
+        else:
+            self._finish_quit()
 
     # ---------------- 活动 ----------------
     def random_action(self, now):
@@ -2744,22 +3280,32 @@ class Pet:
         cx, cy = self.x + self.w / 2, self.y + self.h / 3
         dx, dy = mx - cx, my - cy
         dist = max(1.0, math.hypot(dx, dy))
-        if dx > 30 and self.facing < 0:
-            self.facing = 1
-        elif dx < -30 and self.facing > 0:
-            self.facing = -1
+        if not self.entrance and not self.exiting:   # 入场/退场朝向由动画定
+            if dx > 30 and self.facing < 0:
+                self.facing = 1
+            elif dx < -30 and self.facing > 0:
+                self.facing = -1
 
         self._poll_tray()
-        self.check_pomodoro(now)
-        self.check_study(now)
+        if self._quit_done:
+            return   # 托盘点了退出且已真正退出：窗口已销毁，别再碰它
+        # v8.7：入场/退场动画推进；进行中跳过其它移动逻辑（散步/跟随/
+        # 坐窗口/随机活动都不跟动画抢位置），托盘和面板照常可用
+        animating = self.update_exit(now) or self.update_entrance(now)
+        if self._quit_done:
+            return   # 退场播完已退出
+        if not self.exiting:
+            self.check_pomodoro(now)
+            self.check_study(now)
         self._show_bubble(now)
+        self.check_low_stats(now)
         # ---- 养成状态衰减（只在运行时，小时级，很温和；离线不惩罚）----
         hrs = dt / 3600.0
         self.hunger = max(0.0, self.hunger - 4 * hrs)
         self.cleanliness = max(0.0, self.cleanliness - 2 * hrs)
         if self.sleeping:
             self.energy = min(100.0, self.energy + 30 * hrs)
-            if self.state != "sleep" and not self.drag:
+            if self.state != "sleep" and not self.drag and not animating:
                 self.state = "sleep"
         else:
             self.energy = max(0.0, self.energy - 3 * hrs)
@@ -2767,18 +3313,18 @@ class Pet:
         if self.cleanliness < 30 and random.random() < dt * 0.15:
             self.particles.append([self.w / 2 + random.randint(-30, 30), self.h * 0.5,
                                    -0.4, 1.2, "·", "#b8a88a"])   # 灰尘小点
-        if now >= self.next_event:
+        if now >= self.next_event and not animating:
             self.random_event(now)
         if now >= self.next_autosave:
             self.next_autosave = now + 60
             self.ensure_day()
             self.persist()
             self._sync_tray()
-        if self.walk_tour and not self.drag:
+        if self.walk_tour and not self.drag and not animating:
             self.update_walk_tour(now, f)
-        if self.fetch and not self.drag:
+        if self.fetch and not self.drag and not animating:
             self.update_fetch(now, f)
-        if self.hide:
+        if self.hide and not animating:
             if now >= self.hide["end"]:
                 self.hide = None
                 sw = self.root.winfo_screenwidth()
@@ -2792,7 +3338,7 @@ class Pet:
                 hint = "好热好热！🔥" if d < 220 else "热起来了" if d < 450 else \
                     "温温的" if d < 750 else "有点冷" if d < 1100 else "好冷好冷❄"
                 self.say(hint, 2.5)
-        if self.party_end:
+        if self.party_end and not animating:
             if now >= self.party_end:
                 self.party_end = 0
                 self.set_state("cheer", 2.2)
@@ -2805,7 +3351,7 @@ class Pet:
                     self.jump_t = now
 
         # 坐在窗口上：贴顶边（目标夹在屏幕内；无有效窗口时停在上一个好位置，绝不飞出屏幕）
-        if self.sit_window:
+        if self.sit_window and not animating:
             self.falling = False
             self.vy = 0
             if not self.drag and not self.game and not self.fetch and not self.hide:
@@ -2824,7 +3370,7 @@ class Pet:
                 self.x = max(0, min(self.x + step_x, max(0, sw - self.w)))
                 self.y = max(0, min(self.y + step_y, max(0, sh - self.h)))
 
-        if self.falling:
+        if self.falling and not animating:
             self.vy += 1.6 * f
             self.y += self.vy * f
             if self.y >= self.floor:
@@ -2832,11 +3378,11 @@ class Pet:
                 self.falling = False
                 self.set_state("sit", 1.2)
                 self.say("哎哟！")
-        elif self.state_until and now > self.state_until:
+        elif self.state_until and now > self.state_until and not animating:
             self.set_state("idle")
 
         # 接爱心游戏
-        if self.game:
+        if self.game and not animating:
             g = self.game
             if now > g["next_spawn"]:
                 # 爱心用屏幕坐标，拖动小叽去接
@@ -2859,7 +3405,7 @@ class Pet:
                 self.end_game()
 
         idle_like = self.state in ("idle", "swayl", "swayr")
-        if idle_like and not self.drag and not self.game and not self.fetch and not self.hide and not self.party_end:
+        if idle_like and not animating and not self.drag and not self.game and not self.fetch and not self.hide and not self.party_end:
             if self.sleeping:
                 self.state = "sleep"
             elif self.study_end:
@@ -2892,11 +3438,11 @@ class Pet:
             elif not self.sit_window:
                 self.state = ("idle", "swayl", "idle", "swayr")[int(now / 0.65) % 4]
 
-        if self.state == "lie" and not self.sleeping and now - self.mouse_still < 1:
+        if self.state == "lie" and not animating and not self.sleeping and now - self.mouse_still < 1:
             self.set_state("stretch", 1.8)
             self.say("你回来啦！")
 
-        if self.follow and not self.drag and not self.falling and not self.sit_window and not self.fetch and not self.hide \
+        if self.follow and not animating and not self.drag and not self.falling and not self.sit_window and not self.fetch and not self.hide \
                 and dist > 150:
             self.wander = None
             step = min(3.4, dist / 55) * f
@@ -2906,7 +3452,7 @@ class Pet:
             self.state = "walk1" if int(now * 4) % 2 == 0 else "walk2"
             self.state_until = 0
 
-        if now > self.next_phrase and not self.sleeping and self.state != "lie" and not self.game and not self.hide:
+        if now > self.next_phrase and not animating and not self.sleeping and self.state != "lie" and not self.game and not self.hide:
             pool = PHRASES[self.daypart()] + PHRASES["any"] + (PHRASES["happy"] if self.mood >= 70 else PHRASES["low"] if self.mood < 40 else [])
             self.say(random.choice(pool))
             self.next_phrase = now + random.uniform(45, 100)
@@ -2930,13 +3476,30 @@ class Pet:
         c = self.canvas
         c.delete("all")
         lift = max(0, -jy) + (self.floor - self.y if self.falling else 0)
+        # v8.7 退场变小：用预生成缩放图居中、脚底对齐绘制，影子跟着缩；
+        # 变小时不画装扮（坐标按全尺寸算的，画了会飘在头上）
+        exit_img = None
+        if self.exiting and self.exit_scale < 1.0:
+            exit_img = self.exit_imgs.get(
+                (self.state, self.facing, exit_scale_index(self.exit_scale)))
         swd = max(20, self.w * 0.55 - lift * 0.25)
+        if exit_img is not None:
+            swd *= self.exit_scale
         if not self.sit_window:
             c.create_oval(15 + self.w / 2 - swd / 2, self.h + 2,
                           15 + self.w / 2 + swd / 2, self.h + 11,
                           fill="#cccccc", outline="")
-        c.create_image(15, 0, anchor="nw", image=self.imgs[(self.state, self.facing)])
-        self.draw_accessory(c)
+        if exit_img is not None:
+            # 退场变小也走同一锚点：中心+地面线不变，向脚底缩
+            ex, ey = pose_draw_xy(self.state, self.facing,
+                                  exit_img.height(), self.w, self.h)
+            c.create_image(ex, ey, anchor="nw", image=exit_img)
+        else:
+            img = self.imgs[(self.state, self.facing)]
+            px, py = pose_draw_xy(self.state, self.facing,
+                                  img.height(), self.w, self.h)
+            c.create_image(px, py, anchor="nw", image=img)
+            self.draw_accessory(c, dx=px - 15, dy=py)
         if self.fetch:
             bx, by = self.fetch["ball"]
             c.create_oval(bx - self.x - 11, by - self.y - 11,
@@ -2978,7 +3541,8 @@ class Pet:
             c.create_text(self.w / 2 + 15, 14, text="💤",
                           fill="#748ffc", font=("Microsoft YaHei", 13, "bold"))
 
-        self.root.geometry(f"+{int(self.x + self.lean_x)}+{int(self.y + self.lean_y + bob + jy)}")
+        self._bob, self._jy = bob, jy
+        self._place_window()
         self.root.after(16, self.tick)   # 60fps
 
 

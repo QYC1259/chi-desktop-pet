@@ -9,11 +9,11 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/%E9%9B%B6%E4%BE%9D%E8%B5%96-%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93-ff7aa2" alt="零依赖 · 纯标准库">
   <img src="https://img.shields.io/badge/license-MIT%20%28code%29-blue" alt="MIT (code)">
-  <img src="https://img.shields.io/badge/version-v8.6.2-ff7aa2" alt="version v8.6.2">
+  <img src="https://img.shields.io/badge/version-v8.7.1-ff7aa2" alt="version v8.7.1">
 </p>
 
 <p align="center">
-  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.6.2/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.6.2 发布包</a>
+  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.1/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.7.1 发布包</a>
   ·
   <a href="CHANGELOG.md">更新日志</a>
   ·
@@ -39,7 +39,7 @@
   - **🌱 养成**：10 种喂食（带背包数量）、洗澡、睡觉、学习、散步、玩玩具
   - **🎮 一起玩**：猜拳 / 扔球 / 躲猫猫 / 接爱心 / 跳舞派对 / 今日运势
   - **🖼 收集**：商店 / 任务 / 日记 / 成就 / 图鉴 / 装扮
-  - **⚙ 设置**：跟随鼠标、坐窗口、季节粒子、显示开关、**置顶开关**、**鼠标穿透**、大小、番茄钟、退出
+  - **⚙ 设置**：跟随鼠标、坐窗口、季节粒子、显示开关、**置顶开关**、**鼠标穿透**、**入场/退场动画**、**状态低提醒**、大小、番茄钟、退出
 - 托盘**右键**是快捷菜单，**双击**显示/隐藏小叽，**悬停**看等级与心情；资源管理器（任务栏）重启后图标会自动恢复
 - 粉色系主题：圆角进度条与按钮、圆角气泡带小尾巴，所有小窗口都有小叽图标
 
@@ -89,6 +89,13 @@
 
 打开后她会贴在当前活动窗口的顶边晃腿，窗口移动她跟着走，窗口最大化也不会飞出屏幕。也可以让她**跟随鼠标**，或一键**回右下角**。
 
+### 🎬 入场 / 退场动画 + 状态低提醒（v8.7，v8.7.1 修姿势跳动）
+
+- **入场动画**（默认开）：启动时小叽从屏幕右边缘走进来 → 小跳一下 → 挥手打招呼，走到位置才冒气泡，全程约 2.2 秒；托盘/面板照常可用，置顶/鼠标穿透开着也正常，入场中抓住她会停在原地
+- **退场动画**（与入场同一个开关）：退出时先存档、关面板，挥手告别 → 爱心 → 变小消失，约 1.6 秒后才真正退出并移除托盘图标；**退场中再点一次退出可立即退出**，绝不卡死；她被隐藏时直接退出
+- **状态低提醒**（默认开）：饱腹/精力/清洁/心情低于 30、健康低于 45 时，她自己气泡提醒（饿了/困了/脏了/心情低/没精神，台词轮换、带姿势）；多个同时低优先最严重的，同一状态至少间隔 8 分钟不刷屏，状态恢复后重置；睡觉/游戏/学习/专注时不打扰。这是她自身状态，**不是任何时钟提醒**
+- 两个开关在面板 ⚙ 设置、托盘右键、右键小叽菜单都能改，状态会保存
+
 ### 📌 置顶 / 鼠标穿透（v8.4）
 
 - **置顶显示**（默认开）：关掉后小叽和面板就不再压在所有窗口上面，可以被其他窗口盖住。面板 ⚙ 设置、托盘右键菜单、右键小叽菜单都能开关，状态会保存。
@@ -103,7 +110,7 @@
 ### 第 1 步：下载，先解除锁定，再解压
 
 从 [Releases](https://github.com/QYC1259/chi-desktop-pet/releases) 下载
-[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.6.2/chi-desktop-pet-standalone.zip)。
+[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.1/chi-desktop-pet-standalone.zip)。
 
 > ⚠️ **解压前先解除锁定，不然会弹「无法验证发布者」警告**：
 > 右键 zip → **属性** → 「常规」页最下方勾选 **解除锁定** → 确定，然后再解压。
@@ -143,6 +150,7 @@ chi-desktop-pet/
 
 新版是 `chi-desktop-pet/` 结构：把旧文件夹里的 **`chi_save.json`**（和 `chi_save.bak.json`）
 复制到新版的 **`app/` 文件夹**里再启动，等级、装扮、成就都在。
+如果把新版直接解压覆盖到旧文件夹、旧存档还在根目录，启动时会自动迁移进 `app/`（不删旧的）。
 升级前先从托盘/右键菜单退出旧版（见[常见问题](#-常见问题)）。
 
 ---
