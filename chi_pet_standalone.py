@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-小叽独立桌宠 v8.7.1（60fps）
+小叽独立桌宠 v8.7.6（60fps）
 纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
 
 功能一览：
@@ -27,6 +27,35 @@
 - v8.7.1 姿势跳动修复：气泡出现/消失不再把人物顶下去（窗口原点按气泡
   尺寸反向补偿，人物画布在屏幕上的位置恒定）；22 种姿势按实测包围盒
   统一脚底基准线+水平中心锚定，切换动作不上下窜
+- v8.7.2 四项实机反馈：①记住用户放置的位置为锚点（持久化），散步/
+  闲逛/扔球/躲猫猫结束后回锚点而不是写死的右下角，入场也落到锚点；
+  ②托盘面板每次打开都在屏幕正中央；③走路真动画：按实际移动距离
+  交替 walk 两帧+身体起伏+左右摆动，步频随速度，停下切回站姿；
+  ④面板养成页按五维状态分类分组，按钮悬停约 0.5 秒显示具体效果
+  （加哪一类、加多少、花费/消耗，数值与代码实际效果一致）；
+  ⑤商店/养成状态等子窗口可滚轮滚动（悬停按钮上也能滚）、按内容
+  自适应高度居中打开，下面不再显示不全
+- v8.7.3 面板皮肤 + 真迈步：设置里 6 套皮肤（樱花粉/奶油黄/天空蓝/
+  薄荷绿/夜空星空/原木暖棕）点选立即生效并保存，面板/子窗口/tooltip/
+  气泡全跟着换，按钮带描边和悬停/按下态；走路改 4 帧迈步循环
+  （张开-并步抬脚-交叉-并步抬脚，腿交替前后摆+抬脚），步频随速度，
+  散步/入场/扔球/闲逛/跟随/躲猫猫回程统一一套
+- v8.7.4 点击必有反馈：面板顶部常驻提示行（成功写数值变化、拦截写
+  原因和下一步，×0 食物点提示直达商店）；背包×0/饱腹已满/忙碌等
+  不再只靠桌宠气泡（面板开着时容易看不见），按钮灰显但仍可点出
+  原因；气泡改为优先显示，不再排在旧台词后面
+- v8.7.5 免费食物真修复：v8.7.2 加锚点时一行注释误把 default_save
+  里的 "feeds"/"pats" 注释掉，新存档没有这两个键，feed() 里
+  save["feeds"] += 1 在涨饱腹之前抛 KeyError、被 tk 回调吞掉，
+  表现为免费食物点了没动作没数值（洗澡用 .get 所以正常）。恢复
+  两键+load_save 补齐/清洗所有默认键+计数防御式写法；面板/托盘/
+  菜单点击路径加异常兜底，出错在提示行写出来并记 error.log，
+  绝不静默
+- v8.7.6 提示行自动消失：成功提示约 4 秒、拦截/去商店提示约
+  7 秒后恢复默认一行文案（面板不跳动）；新消息重置计时，鼠标
+  悬停在提示行上暂停消失（留够点“去商店”的时间），点提示行
+  去商店后恢复默认；商店/任务子窗口顶部提示同步消失；长提示
+  文案精简到两行内，不再撑高面板
 """
 import os, sys, math, time, random, json, shutil, datetime, queue, threading
 if sys.platform != "win32":
@@ -47,7 +76,8 @@ except Exception:
 KEY = "#ff00ff"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SAVE_PATH = os.path.join(HERE, "chi_save.json")
-POSES = ("idle", "wave", "sleep", "jump", "blink", "walk1", "walk2", "heart",
+POSES = ("idle", "wave", "sleep", "jump", "blink",
+         "walk1", "walk2", "walk3", "walk4", "heart",
          "swayl", "swayr", "dance", "read", "eat", "stretch", "surprise",
          "pout", "sit", "lie", "think", "cheer", "tea", "shy")
 
@@ -61,8 +91,11 @@ POSES = ("idle", "wave", "sleep", "jump", "blink", "walk1", "walk2", "heart",
 # 480 画布坐标、bottom 为含像素行；flip 图 cx 用 479-cx 镜像)。
 POSE_BBOX = {
     "idle": (239.0, 472), "wave": (239.5, 472), "sleep": (239.5, 472),
-    "jump": (239.5, 472), "blink": (239.5, 473), "walk1": (239.5, 473),
-    "walk2": (239.5, 473), "heart": (239.5, 473), "swayl": (235.5, 474),
+    "jump": (239.5, 472), "blink": (239.5, 473),
+    # v8.7.3 四帧迈步实测包围盒（alpha>10）：接触帧底边 474、并步帧 472
+    "walk1": (239.0, 474), "walk2": (239.0, 472),
+    "walk3": (239.0, 474), "walk4": (239.0, 472),
+    "heart": (239.5, 473), "swayl": (235.5, 474),
     "swayr": (243.0, 473), "dance": (239.0, 472), "read": (239.5, 471),
     "eat": (239.0, 473), "stretch": (239.5, 473), "surprise": (239.5, 472),
     "pout": (239.5, 473), "sit": (239.5, 472), "lie": (239.5, 473),
@@ -115,6 +148,82 @@ def window_origin(canvas_x, canvas_y, canvas_w, bubble_size):
     root_w = max(canvas_w, bw)
     return (canvas_x - (root_w - canvas_w) / 2,
             canvas_y - (bh + 1))
+
+# ================= v8.7.2 锚点 / 面板居中 / 走路动画（纯逻辑，可单测）=================
+def clamp_anchor(x, y, w, h, bounds):
+    """把锚点夹进 bounds=(x0,y0,x1,y1)（右/下为排他界）内，保证整只
+    小叽可见。分辨率变小/换显示器后旧锚点在屏幕外时贴到最近的边，
+    而不是飞出去找不回来。bounds 比小叽还小时贴左上角。"""
+    x0, y0, x1, y1 = bounds
+    cx = max(x0, min(float(x), max(x0, x1 - w)))
+    cy = max(y0, min(float(y), max(y0, y1 - h)))
+    return cx, cy
+
+def default_anchor(sw, w, floor):
+    """首次启动的默认位置：右下角（老用户习惯不变）。"""
+    return max(0.0, sw - w - 70), float(floor)
+
+def resolve_anchor(save, w, h, sw, sh, floor, bounds=None):
+    """从存档读锚点 (home_x, home_y)：没存过/存档损坏（非数字）用默认
+    右下角；存过就用存的，但夹回当前屏幕/虚拟桌面范围内。"""
+    bounds = bounds or (0, 0, sw, sh)
+    hx, hy = save.get("home_x"), save.get("home_y")
+    if isinstance(hx, (int, float)) and isinstance(hy, (int, float)):
+        return clamp_anchor(hx, hy, w, h, bounds)
+    dx, dy = default_anchor(sw, w, floor)
+    return clamp_anchor(dx, dy, w, h, bounds)
+
+def walk_tour_points(anchor, w, sw, floor):
+    """散步一圈的路线点，最后一站永远是锚点（用户放她的位置），
+    不是写死的右下角——放左下角就回左下角。"""
+    ax, ay = anchor
+    return [(40, floor), (40, 60), (sw - w - 40, 60),
+            (sw - w - 40, floor), (ax, ay)]
+
+def centered_position(win_w, win_h, sw, sh, margin=8):
+    """窗口在屏幕正中央的左上角，夹在屏幕内（面板比屏幕大时贴边）。
+    纯函数：不同分辨率/面板尺寸都可测。"""
+    x = (sw - win_w) // 2
+    y = (sh - win_h) // 2
+    x = max(margin, min(x, max(margin, sw - win_w - margin))) \
+        if sw - win_w >= 2 * margin else max(0, x)
+    y = max(margin, min(y, max(margin, sh - win_h - margin))) \
+        if sh - win_h >= 2 * margin else max(0, y)
+    return int(x), int(y)
+
+def fit_window_height(req_h, sh):
+    """子窗口高度：按内容所需高度自适应，夹在 [360, 屏高-80]。
+    内容装得下就全显示（不截断），装不下到顶后靠滚轮滚动。"""
+    return int(max(360, min(int(req_h), max(360, sh - 80))))
+
+WALK_POSES = ("walk1", "walk2", "walk3", "walk4")
+
+def walk_stride(height):
+    """走路一帧对应的移动像素：体型越大步子越大。四帧一个完整步态
+    周期（张开→并步抬脚→交叉→并步抬脚），一周期走约 4×stride。"""
+    return max(12.0, min(26.0, height * 0.115))
+
+def walk_frame(phase_dist, facing, height):
+    """走路动画一帧：(姿势, 绘制dx, 绘制dy)，纯函数。
+
+    phase_dist 是累计实际移动距离（像素）——步频天然跟移动速度匹配，
+    走得快换帧快、慢走换帧慢，不再是固定时间切图平移。v8.7.3 起
+    四帧迈步循环：walk1 双腿张开（左前右后）→ walk2 并步左脚抬起
+    → walk3 双腿交叉（右前左后）→ walk4 并步右脚抬起，腿是真的
+    交替前后摆+抬脚，不再只有身子起伏。身体起伏与步态同相：并步
+    帧最高、接触帧落回地面线（dy 连续变化不跳）；dx 左右小摆动
+    （重心转移），朝向由 flip 图负责。停下后调用方把 dx/dy 平滑
+    衰减到 0 并切回站姿。"""
+    stride = walk_stride(height)
+    step = max(0.0, float(phase_dist)) / stride
+    idx = int(step)
+    pose = WALK_POSES[idx % 4]
+    amp = max(2, min(5, round(height * 0.02)))
+    # 两帧为半个周期：接触帧(step 偶数) dy=0，并步帧(step 奇数) dy=-amp
+    dy = -round(math.sin(math.pi * (step % 2) / 2) * amp)
+    sway = max(1, round(height * 0.007))
+    dx = round(math.sin(math.pi * step) * sway)
+    return pose, dx, dy
 
 PHRASES = {
     "morning": ["早上好呀！", "新的一天开始啦", "吃早饭了吗？", "今天也要加油哦"],
@@ -335,7 +444,9 @@ def default_save():
     return {"affection": 0, "height": 190, "follow": False,
             "particles": True, "sit_window": False, "topmost": True,
             "click_through": False, "entrance_animation": True,
-            "low_stat_reminders": True, "feeds": 0, "pats": 0,
+            "low_stat_reminders": True, "skin": "sakura",
+            "home_x": None, "home_y": None,   # v8.7.2 锚点（None=默认右下角）
+            "feeds": 0, "pats": 0,
             "pomodoros": 0, "best_score": 0, "stars": 0, "stars_earned": 0,
             "rps_w": 0, "rps_l": 0, "rps_d": 0, "fetch_count": 0,
             "hide_found": 0, "parties": 0, "fortunes": 0, "combo_best": 0,
@@ -397,6 +508,10 @@ def load_save():
             data["xp"] = min(3000, int(data.get("affection", 0)) * 2)
             data["coins"] = 200 + int(data.get("stars_earned", 0)) * 2
         # 补齐可能缺失的嵌套字段
+        if not isinstance(data.get("skills"), dict):
+            data["skills"] = default_save()["skills"]
+        if not isinstance(data.get("traits"), dict):
+            data["traits"] = default_save()["traits"]
         for k, v in default_save()["skills"].items():
             data["skills"].setdefault(k, v)
         for k, v in default_save()["traits"].items():
@@ -405,6 +520,19 @@ def load_save():
             shutil.copyfile(SAVE_PATH, SAVE_PATH.replace(".json", ".bak.json"))
         except Exception:
             pass
+    # v8.7.5：补齐/清洗所有默认键。v8.7.2~v8.7.4 的新存档缺
+    # feeds/pats（被注释误吞），老存档文件里也没有，load 时必须
+    # 补回来，否则 feed()/摸头直接 KeyError 且被 tk 回调吞掉。
+    for k, v in default_save().items():
+        data.setdefault(k, v)
+    for k in ("feeds", "pats", "affection", "coins", "stars", "xp",
+              "baths", "studies", "walks", "events"):
+        try:
+            data[k] = max(0, int(data.get(k) or 0))
+        except (TypeError, ValueError):
+            data[k] = 0
+    if not isinstance(data.get("inventory"), dict):
+        data["inventory"] = {}
     return data
 
 
@@ -471,7 +599,7 @@ def entrance_frame(elapsed):
     走入进度指从屏幕右边缘外到目标位置的插值比例（已缓动）。"""
     t = max(0.0, float(elapsed))
     if t < 1.0:                       # 从右边缘走进来，两帧走路交替
-        return ("walk", "walk1" if int(t / 0.18) % 2 == 0 else "walk2",
+        return ("walk", WALK_POSES[int(t / 0.15) % 4],
                 ease_out_cubic(t / 1.0), 0)
     if t < 1.4:                       # 到位小跳一下（抛物线）
         p = (t - 1.0) / 0.4
@@ -577,13 +705,350 @@ def low_stat_recovered(values, last_reminded):
             out.append(key)
     return out
 
-# ================= v8 主题 =================
-THEME = {
-    "bg": "#fff7f9", "card": "#ffffff", "ink": "#7a4a5a", "title": "#d6336c",
-    "accent": "#ff8fab", "accent_dark": "#e75480", "track": "#ffe3ec",
-    "btn": "#fff0f4", "btn_hover": "#ffd6e3", "border": "#ffc2d1",
-    "font": "Microsoft YaHei",
+# ================= v8.7.2 状态分类 + 按钮悬停说明 =================
+# 五维状态定义：key -> (标签, 状态条颜色, 分组标题深色)。
+# 面板状态条和养成页分组标题共用这一份，颜色/图标永远一致。
+STAT_DEFS = (
+    ("hunger", "🍰 饱腹", "#ffa94d", "#e8590c"),
+    ("energy", "⚡ 精力", "#ffd43b", "#e6a700"),
+    ("cleanliness", "🫧 清洁", "#74c0fc", "#1971c2"),
+    ("mood", "💗 心情", "#ff7aa2", "#d6336c"),
+    ("health", "🌿 健康", "#69db7c", "#2b8a3e"),
+)
+STAT_LABEL = {k: label for k, label, _c, _d in STAT_DEFS}
+STAT_COLOR = {k: color for k, _l, color, _d in STAT_DEFS}
+STAT_TITLE_COLOR = {k: dark for k, _l, _c, dark in STAT_DEFS}
+
+def care_groups():
+    """面板养成页分组：[(状态key或growth, 标题, [action...])]。
+    每个照顾动作恰好属于一组：喂食→饱腹、睡觉→精力、洗澡→清洁、
+    散步+玩具→心情、学习→成长（消耗精力换学识）；健康由四项派生、
+    没有专属按钮，页面上用说明文字讲清。"""
+    return [
+        ("hunger", "🍰 饱腹类 · 喂食", [f"feed:{k}" for k in FOOD_ITEMS]),
+        ("energy", "⚡ 精力类 · 睡觉", ["sleep"]),
+        ("cleanliness", "🫧 清洁类 · 洗澡", ["bath"]),
+        ("mood", "💗 心情类 · 散步和玩具",
+         ["walk"] + [f"toy:{k}" for k in TOY_ITEMS]),
+        ("health", "🌿 健康类 · 由四项派生", []),
+        ("growth", "📖 成长类 · 学习（消耗精力换学识）", ["study"]),
+    ]
+
+def action_tooltip(action, ctx=None):
+    """按钮悬停说明：加哪一类、加多少、花费/消耗。纯函数。
+    数值逐个对着实际效果函数核过（含 add_affection 附带的心情+2，
+    所以如洗澡写心情+10=8+2）；食物的“健康加成”字段实际未生效
+    （健康由四项派生），这里不虚报。ctx 可带 sleeping / inventory /
+    toys_owned / unlocked_acc / affection / accessory 显示动态状态。"""
+    ctx = ctx or {}
+    if action.startswith("feed:"):
+        key = action[5:]
+        name, price, hunger, mood, _hp, aff, _pose, _line, stage = FOOD_ITEMS[key]
+        parts = [f"饱腹+{hunger}", f"心情+{mood + 2}", "清洁-2",
+                 f"好感+{aff}（厨艺Lv.3起+1、Lv.6起+2）", "厨艺+10", "经验+6"]
+        if price == 0:
+            parts.append("免费常备，随便喂")
+        else:
+            inv = ctx.get("inventory", {}).get(key, 0)
+            parts.append(f"商店🪙{price}/个，喂食消耗背包1个（背包×{inv}）")
+            if stage > 0:
+                parts.append(f"「{STAGES[stage][1]}」阶段解锁购买")
+        return f"{name}：" + "，".join(parts)
+    if action.startswith("toy:"):
+        key = action[4:]
+        name, price, mood, skill, _line = TOY_ITEMS[key]
+        owned = key in ctx.get("toys_owned", [])
+        head = f"{name}：" if owned else f"{name}（未拥有，商店🪙{price}买一次永久玩）："
+        return (head + f"心情+{mood + 2}，{SKILLS[skill]}+12，经验+8，好感+2")
+    if action.startswith("acc:"):
+        key = action[4:]
+        name, need_lv, cost = ACCESSORIES[key]
+        unlocked = key in ctx.get("unlocked_acc", ["bow"]) or \
+            level_index(ctx.get("affection", 0)) >= need_lv
+        wear = "摘下" if ctx.get("accessory") == key else "戴上"
+        base = f"{name}：点一下{wear}，心情+5"
+        return base if unlocked else \
+            base + f"；未解锁：好感「{LEVELS[need_lv][1]}」或⭐{cost}解锁"
+    if action.startswith("skin:"):
+        key = action[5:]
+        return f"面板皮肤「{THEME_NAMES.get(key, key)}」：点一下立即换上，面板/商店/气泡全跟着变，会保存"
+    if action.startswith("rps:"):
+        return ("猜拳：赢了心情+10、🪙+8、经验+8、好感+2、⭐+1；"
+                "输了心情+7、🪙+2、经验+3、好感+1；平局心情+4、经验+4")
+    if action.startswith("pomo:"):
+        _p, minutes, kind = action.split(":")
+        if kind == "focus":
+            return (f"专注{minutes}分钟：完成时经验+50、🪙+40、学识+25、"
+                    "好感+5、⭐+3、心情+12；她思考/看书陪你")
+        return f"休息{minutes}分钟：结束时精力+10，她喝茶陪你"
+    fixed = {
+        "bath": "洗澡：清洁直接回满100，心情+10，经验+8，好感+2",
+        "sleep": ("叫醒她：醒来后精力按-3/小时慢慢掉" if ctx.get("sleeping")
+                  else "让她睡觉：睡觉时精力+30/小时恢复，点她一下或再点这里叫醒"),
+        "study": ("学习10分钟：完成时学识+30、经验+45（吃学识等级加成）、"
+                  "🪙+30、好感+3、心情+2；消耗精力-10、饱腹-5"),
+        "walk": ("散步绕屏幕一圈：心情+14，运动+18，经验+15，好感+2；"
+                 "消耗精力-8、清洁-6；散完回你放她的位置（锚点）"),
+        "fetch": ("扔球：她追过去捡回来，心情+12，运动+16，经验+10，好感+2、"
+                  "⭐+1，🪙+10（运动等级越高越多）；消耗精力-3、饱腹-2；捡完回锚点"),
+        "hide": ("躲猫猫：她藏到屏幕边缘，点到她算找到——心情+14、🪙+15、"
+                 "经验+12、好感+3、⭐+2，然后她走回锚点；60秒没找到她自己回来"),
+        "heart_game": ("接爱心30秒：拖动她接掉下来的爱心，心情+12，运动+14，"
+                       "🪙+接到的颗数，经验+8（接得越多越多），好感+3；消耗精力-5"),
+        "party": ("跳舞派对30秒（舞蹈Lv.3起45秒）：心情+17，舞蹈+20，经验+12，"
+                  "好感+3，🪙+10（舞蹈等级越高越多）；消耗精力-6"),
+        "fortune": "今日运势：抽一签，心情+3，经验+2",
+        "perform": "让她随机表演一个动作（跳舞/看书/喝茶/摇摆……看心情）",
+        "shop": "商店：金币买食物（进背包）和玩具（买一次永久玩）",
+        "quests": "每日/每周任务：完成后来领金币和经验，不做没损失、不催你",
+        "diary": "她每天写的日记（陪她过完一天，第二天就有新的一篇）",
+        "achievements": "成就图鉴：23个成就，解锁每个⭐+2、🪙+30、经验+30",
+        "album": "收藏图鉴：装扮/食物/玩具/成就收集进度",
+        "status": "养成状态：等级、五维、技能、性格、背包一览",
+        "tray_status": "看托盘图标状态（创建失败时看 tray_debug.log）",
+        "toggle_follow": "跟随鼠标：开着她会走过来跟着鼠标（关掉时停下的位置成为新锚点）",
+        "toggle_sit": "坐在活动窗口上：贴着当前窗口顶边，窗口动她跟着走（关掉时坐的位置成为新锚点）",
+        "toggle_particles": "季节粒子：雪花/花瓣/落叶/星星飘落效果开关",
+        "toggle_visible": "显示/隐藏小叽（隐藏后用托盘图标或面板再显示）",
+        "toggle_topmost": "置顶显示：关掉后她和面板可被其他窗口盖住",
+        "toggle_click_through": "鼠标穿透：点击穿过她落到下层窗口；关要从托盘右键或面板设置",
+        "toggle_entrance": "入场/退场动画：启动走进来、退出挥手变小消失（关掉直接出现/消失）",
+        "toggle_low_reminders": "状态低时提醒我：饱腹/精力/清洁/心情<30或健康<45时她气泡提醒（带冷却）",
+        "size_down": "变小一档（体型会保存）",
+        "size_up": "变大一档（体型会保存）",
+        "pomo_cancel": "取消正在进行的番茄钟（不给奖励）",
+        "home": "回到她的位置：你上次把她放下的地方（锚点），散步/闲逛结束也回这里",
+        "home_reset": "重置到右下角：锚点改回默认右下角，她也立刻过去",
+        "quit": "让小叽回去睡觉（退出程序，先存档、播退场动画、移除托盘图标）",
+    }
+    return fixed.get(action, "")
+
+def shop_tooltip(kind, key, ctx=None):
+    """商店按钮悬停说明（买什么、花多少、买了有什么用）。"""
+    ctx = ctx or {}
+    if kind == "food":
+        name, price, hunger, mood, _hp, aff, _pose, _line, stage = FOOD_ITEMS[key]
+        inv = ctx.get("inventory", {}).get(key, 0)
+        text = (f"买{name}：🪙{price}，进背包（现有×{inv}）；"
+                f"喂时饱腹+{hunger}、心情+{mood + 2}、好感+{aff}")
+        if stage > 0:
+            text += f"；「{STAGES[stage][1]}」阶段解锁"
+        return text
+    name, price, mood, skill, _line = TOY_ITEMS[key]
+    if key in ctx.get("toys_owned", []):
+        return f"{name}：已拥有，在面板养成页心情类里玩（心情+{mood + 2}）"
+    return (f"买{name}：🪙{price}，买一次永久玩；玩时心情+{mood + 2}、"
+            f"{SKILLS[skill]}+12、经验+8")
+
+# ================= v8.7.4 点击必有反馈 =================
+# 根因（用户实机“点饱腹类没反应”）：免费食物逻辑本身会生效、×0
+# 食物也有气泡，但反馈全在桌宠气泡里——面板居中打开时视线在面板
+# 上，气泡在屏幕角落（还可能排在旧台词队列后面），面板数值变化
+# 又不显眼，于是看起来像没反应。修法：面板顶部常驻提示行承接
+# 每一次点击的结果（成功写数值、拦截写原因+下一步），气泡优先。
+# v8.7.6：提示不再常驻占地方——成功约 4 秒、拦截/带动作（如去
+# 商店）约 7 秒后恢复默认一行文案；新消息重置计时，悬停暂停。
+NOTICE_DEFAULT = ("👆 点下面的按钮照顾她，结果会显示在这里", "info", None)
+NOTICE_TTL_OK_MS = 4000        # 成功提示停留
+NOTICE_TTL_WARN_MS = 7000      # 拦截/去商店提示停留（留够点击时间）
+
+def notice_ttl_ms(kind, action):
+    """提示行停留时长（纯函数）：拦截或带点击动作的给 7 秒，
+    成功/普通给 4 秒；默认占位文案（info 且无动作、调用方不排
+    计时）不在此列。"""
+    return NOTICE_TTL_WARN_MS if (kind == "warn" or action) \
+        else NOTICE_TTL_OK_MS
+
+def feed_block(key, hunger, inventory, coins, stage_idx):
+    """喂食拦截判定（纯函数）：能喂返回 None，不能喂返回
+    (提示文案, 提示行点击动作或 None)。绝不静默。"""
+    name, price, _h, _m, _hp, _aff, _pose, _line, stage = FOOD_ITEMS[key]
+    if price > 0 and int((inventory or {}).get(key, 0)) <= 0:
+        if stage_idx < stage:
+            return (f"背包没有{name}（×0），「{STAGES[stage][1]}」阶段"
+                    f"才能买（🪙{price}，你有🪙{coins}）——点这里去商店",
+                    "shop")
+        short = f"，还差🪙{price - coins}" if coins < price else ""
+        return (f"背包没有{name}（×0）——点这里去商店买"
+                f"（🪙{price}，你有🪙{coins}{short}）", "shop")
+    if hunger >= 100:
+        return (f"饱腹已经满啦（{int(hunger)}/100），{name}先留着，"
+                "等她饿一点再喂", None)
+    return None
+
+def feed_success_text(key, hunger_before, hunger_after,
+                      mood_before, mood_after, affection_gain, inv_left):
+    """喂食成功提示（纯函数）：面板提示行写清数值前后变化。"""
+    name = FOOD_ITEMS[key][0]
+    text = (f"✅ 喂了{name}：饱腹 {int(hunger_before)}→{int(hunger_after)}"
+            f"（+{int(round(hunger_after - hunger_before))}），"
+            f"心情 {int(mood_before)}→{int(mood_after)}，"
+            f"好感+{affection_gain}")
+    if inv_left is not None:
+        text += f"，背包还剩×{inv_left}"
+    return text
+
+def care_dim(action, ctx):
+    """照顾按钮是否灰显（纯函数）：灰显=现在点多半被拦截，但仍可
+    点击，点了会在提示行说明原因，不做成完全 disabled 的死按钮。
+    ctx: hunger/cleanliness/inventory/toys_owned/studying/walking。"""
+    ctx = ctx or {}
+    if action.startswith("feed:"):
+        key = action[5:]
+        if ctx.get("hunger", 0) >= 100:
+            return True
+        return (FOOD_ITEMS[key][1] > 0
+                and int(ctx.get("inventory", {}).get(key, 0)) <= 0)
+    if action.startswith("toy:"):
+        return action[4:] not in ctx.get("toys_owned", [])
+    if action == "bath":
+        return ctx.get("cleanliness", 0) >= 100
+    if action == "study":
+        return bool(ctx.get("studying"))
+    if action in ("walk", "fetch", "hide"):
+        return bool(ctx.get("walking"))
+    return False
+
+# ================= v8.7.3 面板皮肤（6 套主题）=================
+# 每套主题必须齐全 THEME_KEYS 全部键（测试逐套校验）；THEME 是当前
+# 生效主题的可变 dict，切换时原地 update，散落在各处的 THEME["x"]
+# 引用不用改。按钮/页签/tooltip/气泡/子窗口/滚动条全走主题键，
+# 不再有写死的白色。深色皮肤（夜空）文字用浅色、状态分组标题
+# 用提亮版（stat_title），保证对比度可读。
+_STAT_TITLE_LIGHT = {"hunger": "#e8590c", "energy": "#b8860b",
+                     "cleanliness": "#1971c2", "mood": "#d6336c",
+                     "health": "#2b8a3e", "growth": "#7048e8"}
+_STAT_TITLE_DARK = {"hunger": "#ffa94d", "energy": "#ffd43b",
+                    "cleanliness": "#74c0fc", "mood": "#ff8fab",
+                    "health": "#69db7c", "growth": "#b197fc"}
+THEMES = {
+    "sakura": {   # 🌸 樱花粉（默认）
+        "bg": "#fff5f8", "card": "#ffffff", "ink": "#7a4a5a",
+        "title": "#d6336c", "accent": "#ec5f92", "accent_dark": "#d6336c",
+        "accent_fg": "#ffffff", "track": "#ffe3ec",
+        "btn": "#fff0f4", "btn_hover": "#ffd6e3", "btn_pressed": "#ffb3c6",
+        "btn_border": "#ff8fab", "btn_fg": "#7a4a5a",
+        "btn_hover_fg": "#a61e4d", "disabled_bg": "#f6e8ec",
+        "disabled_fg": "#c4a3ad", "border": "#ffc2d1",
+        "tab_bg": "#ffe3ec", "tab_fg": "#a61e4d",
+        "tab_active_bg": "#ec5f92", "tab_active_fg": "#ffffff",
+        "chip_bg": "#ffe3ec", "chip_fg": "#c2255c",
+        "section_bg": "#fff0f4", "scroll_bg": "#ffb3c6",
+        "scroll_trough": "#fff5f8", "scroll_active": "#ff8fab",
+        "tooltip_bg": "#ffffff", "tooltip_fg": "#7a4a5a",
+        "tooltip_border": "#ff8fab", "bubble_bg": "#ffffff",
+        "bubble_fg": "#6b4a5a", "bubble_border": "#ffc2d1",
+        "text_bg": "#fffdf5", "text_fg": "#6b4a5a",
+        "stat_title": _STAT_TITLE_LIGHT, "font": "Microsoft YaHei"},
+    "cream": {    # 🍮 奶油黄
+        "bg": "#fffaf0", "card": "#ffffff", "ink": "#7a5c2e",
+        "title": "#d97706", "accent": "#d97706", "accent_dark": "#b45309",
+        "accent_fg": "#ffffff", "track": "#fef3c7",
+        "btn": "#fff7e0", "btn_hover": "#fde68a", "btn_pressed": "#fcd34d",
+        "btn_border": "#f59e0b", "btn_fg": "#7a5c2e",
+        "btn_hover_fg": "#92400e", "disabled_bg": "#f5eedd",
+        "disabled_fg": "#c9b896", "border": "#fcd34d",
+        "tab_bg": "#fef3c7", "tab_fg": "#92400e",
+        "tab_active_bg": "#d97706", "tab_active_fg": "#ffffff",
+        "chip_bg": "#fef3c7", "chip_fg": "#b45309",
+        "section_bg": "#fff7e0", "scroll_bg": "#fcd34d",
+        "scroll_trough": "#fffaf0", "scroll_active": "#f59e0b",
+        "tooltip_bg": "#ffffff", "tooltip_fg": "#7a5c2e",
+        "tooltip_border": "#f59e0b", "bubble_bg": "#ffffff",
+        "bubble_fg": "#6b5320", "bubble_border": "#fcd34d",
+        "text_bg": "#fffdf5", "text_fg": "#6b5320",
+        "stat_title": _STAT_TITLE_LIGHT, "font": "Microsoft YaHei"},
+    "sky": {      # ☁️ 天空蓝
+        "bg": "#f0f7ff", "card": "#ffffff", "ink": "#2c4a6b",
+        "title": "#1971c2", "accent": "#2b8aef", "accent_dark": "#1971c2",
+        "accent_fg": "#ffffff", "track": "#dbeafe",
+        "btn": "#e7f2ff", "btn_hover": "#c5e0ff", "btn_pressed": "#a5cfff",
+        "btn_border": "#74c0fc", "btn_fg": "#2c4a6b",
+        "btn_hover_fg": "#1864ab", "disabled_bg": "#e3ebf5",
+        "disabled_fg": "#9db4cc", "border": "#a5cfff",
+        "tab_bg": "#dbeafe", "tab_fg": "#1864ab",
+        "tab_active_bg": "#2b8aef", "tab_active_fg": "#ffffff",
+        "chip_bg": "#dbeafe", "chip_fg": "#1971c2",
+        "section_bg": "#e7f2ff", "scroll_bg": "#a5cfff",
+        "scroll_trough": "#f0f7ff", "scroll_active": "#4dabf7",
+        "tooltip_bg": "#ffffff", "tooltip_fg": "#2c4a6b",
+        "tooltip_border": "#74c0fc", "bubble_bg": "#ffffff",
+        "bubble_fg": "#2c4a6b", "bubble_border": "#a5cfff",
+        "text_bg": "#f8fcff", "text_fg": "#2c4a6b",
+        "stat_title": _STAT_TITLE_LIGHT, "font": "Microsoft YaHei"},
+    "mint": {     # 🍃 薄荷绿
+        "bg": "#f0fdf6", "card": "#ffffff", "ink": "#2b5c46",
+        "title": "#0f9d63", "accent": "#10a86b", "accent_dark": "#087f4f",
+        "accent_fg": "#ffffff", "track": "#d1fae5",
+        "btn": "#e6f9ef", "btn_hover": "#b8f0d4", "btn_pressed": "#8fe3bb",
+        "btn_border": "#34d399", "btn_fg": "#2b5c46",
+        "btn_hover_fg": "#087f4f", "disabled_bg": "#e2f0e8",
+        "disabled_fg": "#9dbfab", "border": "#8fe3bb",
+        "tab_bg": "#d1fae5", "tab_fg": "#087f4f",
+        "tab_active_bg": "#10a86b", "tab_active_fg": "#ffffff",
+        "chip_bg": "#d1fae5", "chip_fg": "#0b8457",
+        "section_bg": "#e6f9ef", "scroll_bg": "#8fe3bb",
+        "scroll_trough": "#f0fdf6", "scroll_active": "#34d399",
+        "tooltip_bg": "#ffffff", "tooltip_fg": "#2b5c46",
+        "tooltip_border": "#34d399", "bubble_bg": "#ffffff",
+        "bubble_fg": "#2b5c46", "bubble_border": "#8fe3bb",
+        "text_bg": "#f8fffb", "text_fg": "#2b5c46",
+        "stat_title": _STAT_TITLE_LIGHT, "font": "Microsoft YaHei"},
+    "night": {    # 🌌 夜空星空（深色）
+        "bg": "#1e2438", "card": "#2a3150", "ink": "#e6e9f5",
+        "title": "#ffd43b", "accent": "#5c7cfa", "accent_dark": "#4263eb",
+        "accent_fg": "#ffffff", "track": "#3b4470",
+        "btn": "#333c63", "btn_hover": "#46538a", "btn_pressed": "#5768a8",
+        "btn_border": "#748ffc", "btn_fg": "#e6e9f5",
+        "btn_hover_fg": "#ffffff", "disabled_bg": "#2a3150",
+        "disabled_fg": "#8a93b8", "border": "#5768a8",
+        "tab_bg": "#2a3150", "tab_fg": "#c5cdf0",
+        "tab_active_bg": "#5c7cfa", "tab_active_fg": "#ffffff",
+        "chip_bg": "#3b4470", "chip_fg": "#ffd43b",
+        "section_bg": "#262e4a", "scroll_bg": "#5768a8",
+        "scroll_trough": "#1e2438", "scroll_active": "#748ffc",
+        "tooltip_bg": "#2a3150", "tooltip_fg": "#e6e9f5",
+        "tooltip_border": "#748ffc", "bubble_bg": "#2a3150",
+        "bubble_fg": "#e6e9f5", "bubble_border": "#748ffc",
+        "text_bg": "#232a45", "text_fg": "#e6e9f5",
+        "stat_title": _STAT_TITLE_DARK, "font": "Microsoft YaHei"},
+    "wood": {     # 🪵 原木暖棕
+        "bg": "#faf3ea", "card": "#fffdf8", "ink": "#6b4a2f",
+        "title": "#a0522d", "accent": "#b0722f", "accent_dark": "#8a4b1f",
+        "accent_fg": "#ffffff", "track": "#f0e0cc",
+        "btn": "#f7ecdc", "btn_hover": "#eed9ba", "btn_pressed": "#e2c491",
+        "btn_border": "#c98a4b", "btn_fg": "#6b4a2f",
+        "btn_hover_fg": "#7c3f21", "disabled_bg": "#efe6d8",
+        "disabled_fg": "#bfab90", "border": "#e2c491",
+        "tab_bg": "#f0e0cc", "tab_fg": "#7c3f21",
+        "tab_active_bg": "#b0722f", "tab_active_fg": "#ffffff",
+        "chip_bg": "#f0e0cc", "chip_fg": "#8a4b1f",
+        "section_bg": "#f7ecdc", "scroll_bg": "#e2c491",
+        "scroll_trough": "#faf3ea", "scroll_active": "#c98a4b",
+        "tooltip_bg": "#fffdf8", "tooltip_fg": "#6b4a2f",
+        "tooltip_border": "#c98a4b", "bubble_bg": "#fffdf8",
+        "bubble_fg": "#6b4a2f", "bubble_border": "#e2c491",
+        "text_bg": "#fffaf0", "text_fg": "#6b4a2f",
+        "stat_title": _STAT_TITLE_LIGHT, "font": "Microsoft YaHei"},
 }
+THEME_ORDER = ("sakura", "cream", "sky", "mint", "night", "wood")
+THEME_NAMES = {"sakura": "🌸 樱花粉", "cream": "🍮 奶油黄",
+               "sky": "☁️ 天空蓝", "mint": "🍃 薄荷绿",
+               "night": "🌌 夜空星空", "wood": "🪵 原木暖棕"}
+THEME_KEYS = frozenset(THEMES["sakura"].keys())
+DEFAULT_SKIN = "sakura"
+THEME = dict(THEMES[DEFAULT_SKIN])
+
+def resolve_skin(name):
+    """存档里的皮肤名校验：不认识/缺失（旧存档）回默认樱花粉。"""
+    return name if name in THEMES else DEFAULT_SKIN
+
+def apply_skin(name):
+    """把 THEME 原地切换成指定皮肤，返回生效的皮肤 key。"""
+    key = resolve_skin(name)
+    THEME.clear()
+    THEME.update(THEMES[key])
+    return key
 
 def rounded_rect(c, x1, y1, x2, y2, r, **kw):
     """在 canvas 上画圆角矩形（smooth polygon）。"""
@@ -630,6 +1095,8 @@ TRAY_MENU = [
     ("check:click_through", "鼠标穿透（用托盘关闭）"),
     ("check:entrance_animation", "入场/退场动画"),
     ("check:low_stat_reminders", "状态低时提醒我"),
+    (None, "🎨 面板皮肤",
+     [(f"skin:{k}", THEME_NAMES[k]) for k in THEME_ORDER]),
     ("-", ""),
     ("quit", "退出小叽"),
 ]
@@ -645,13 +1112,15 @@ def dashboard_actions():
             "toggle_follow", "toggle_sit", "toggle_particles", "toggle_visible",
             "toggle_topmost", "toggle_click_through",
             "toggle_entrance", "toggle_low_reminders",
-            "size_down", "size_up", "pomo_cancel", "home", "perform", "quit",
+            "size_down", "size_up", "pomo_cancel", "home", "home_reset",
+            "perform", "quit",
             "status", "tray_status"]
     acts += [f"feed:{k}" for k in FOOD_ITEMS]
     acts += [f"toy:{k}" for k in TOY_ITEMS]
     acts += [f"acc:{k}" for k in ACCESSORIES]
     acts += [f"rps:{k}" for k in RPS]
     acts += ["pomo:25:focus", "pomo:50:focus", "pomo:5:rest"]
+    acts += [f"skin:{k}" for k in THEME_ORDER]
     return acts
 
 def tray_actions(menu=TRAY_MENU):
@@ -965,6 +1434,7 @@ class Pet:
         self.click_through = bool(self.save.get("click_through", False))
         self.entrance_animation = bool(self.save.get("entrance_animation", True))
         self.low_stat_reminders = bool(self.save.get("low_stat_reminders", True))
+        self.skin = apply_skin(self.save.get("skin"))   # v8.7.3 面板皮肤
         self.facing = 1
         self.state = "idle"
         self.state_until = 0
@@ -1033,6 +1503,28 @@ class Pet:
         self.dashboard_refs = {}
         self.dashboard_after = None
         self.dashboard_thumb = None
+        # ---- v8.7.2 锚点 / 走路动画 / 悬停说明 ----
+        self.home_x = self.home_y = None   # 锚点，apply 后按存档解析
+        self.walk_phase = 0.0      # 累计移动距离（步频跟速度匹配）
+        self.walk_dx = self.walk_dy = 0
+        self._last_xy = (0.0, 0.0)
+        self._tooltip = None
+        self._tooltip_after = None
+        self._tooltip_target = None
+        self._scroll_windows = {}   # title -> {win, inner, canvas, bar, w}
+        # v8.7.4 面板提示行：每一次点击的结果都写在这里（跨页签/换
+        # 皮肤/重建面板保留），action 非空时点提示行可直达（如商店）
+        # v8.7.6：提示自动消失（成功 4 秒/拦截 7 秒，悬停暂停，
+        # 到时恢复默认一行）；计时挂在 root 上，面板关闭/重建/换
+        # 皮肤都不影响，序号防旧计时误清新消息
+        self.dashboard_notice = NOTICE_DEFAULT
+        self._notice_seq = 0
+        self._notice_after = None        # root.after 计时器 id
+        self._notice_deadline = 0.0      # monotonic 到期时刻
+        self._notice_remaining_ms = 0    # 悬停暂停时剩多少
+        self._notice_hover = False
+        self._subwindow_notice_labels = []  # 商店/任务顶部提示标签
+        root.report_callback_exception = self._tk_callback_error
         self.ensure_day()
 
         root.overrideredirect(True)
@@ -1046,7 +1538,13 @@ class Pet:
         self.apply()
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         self.floor = sh - self.h - 70
-        self.x, self.y = sw - self.w - 70, self.floor
+        # v8.7.2 锚点：上次用户放她的位置（存档），没有就默认右下角；
+        # 分辨率变化导致锚点在屏幕外时夹回虚拟桌面范围内
+        self.home_x, self.home_y = resolve_anchor(
+            self.save, self.w, self.h, sw, sh, self.floor,
+            bounds=self._screen_bounds())
+        self.x, self.y = self.home_x, self.home_y
+        self._last_xy = (self.x, self.y)
         self._place_window()
 
         # v8.6：root/气泡/canvas 全绑——以前只有 canvas，点在气泡区/边缘是死区，
@@ -1058,6 +1556,12 @@ class Pet:
             w.bind("<Double-Button-1>", self.do_jump)
             w.bind("<MouseWheel>", lambda e: self.resize(self.height + (20 if e.delta > 0 else -20)))
             w.bind("<Button-3>", self.show_menu)
+        # 全局滚轮路由：面板/商店/状态等窗口悬停在按钮上也能滚
+        # （bind_all 的 all 标签对所有控件生效，靠 toplevel 分发；
+        # 各窗口不再各自 bind_all 互相覆盖）
+        root.bind_all("<MouseWheel>", self._global_wheel)
+        root.bind_all("<Button-4>", self._global_wheel)
+        root.bind_all("<Button-5>", self._global_wheel)
 
         if self.click_through:      # 存档里开着穿透：启动就生效
             root.update_idletasks()
@@ -1074,10 +1578,20 @@ class Pet:
             # 走到位置才冒打招呼气泡；托盘/面板照常可用，不阻塞。
             # 置顶/穿透设置不影响（只动位置和姿势，不动窗口属性）。
             now = time.time()
-            self.entrance = {"start": now, "from_x": sw + 10,
-                             "to_x": self.x, "y": self.y, "greeted": False}
-            self.x = sw + 10
-            self.facing = -1          # 朝左走进来
+            # 从离锚点近的那侧边缘走进来（锚点在左下角就从左边进；
+            # 副屏锚点从虚拟桌面边缘进，方向朝锚点）
+            bx0, _by0, bx1, _by1 = self._screen_bounds()
+            from_left = (self.home_x + self.w / 2
+                         < (bx0 + bx1) / 2)
+            from_x = bx0 - self.w - 20 if from_left else bx1 + 10
+            self.entrance = {"start": now, "from_x": from_x,
+                             "to_x": self.home_x, "y": self.home_y,
+                             "greeted": False,
+                             "facing": 1 if from_left else -1}
+            self.x = from_x
+            self.y = self.home_y
+            self._last_xy = (self.x, self.y)
+            self.facing = self.entrance["facing"]
             self.state = "walk1"
             self.state_until = 0
             self.wander = None
@@ -1115,6 +1629,11 @@ class Pet:
                          topmost=self.topmost, click_through=self.click_through,
                          entrance_animation=self.entrance_animation,
                          low_stat_reminders=self.low_stat_reminders,
+                         skin=getattr(self, "skin", DEFAULT_SKIN),
+                         home_x=(None if getattr(self, "home_x", None) is None
+                                 else int(round(self.home_x))),
+                         home_y=(None if getattr(self, "home_y", None) is None
+                                 else int(round(self.home_y))),
                          mood=int(self.mood), accessory=self.accessory,
                          hunger=int(self.hunger), energy=int(self.energy),
                          cleanliness=int(self.cleanliness))
@@ -1158,11 +1677,13 @@ class Pet:
             return
         self.height = max(90, min(380, h))
         self.apply()
+        if getattr(self, "home_x", None) is not None:
+            self.home_x, self.home_y = clamp_anchor(
+                self.home_x, self.home_y, self.w, self.h,
+                self._screen_bounds())
         if self.entrance:   # 入场中缩放：目标位置跟着新体型夹回屏幕内
-            sw = self.root.winfo_screenwidth()
-            self.entrance["to_x"] = max(0, min(self.entrance["to_x"],
-                                               max(0, sw - self.w)))
-            self.entrance["y"] = self.floor
+            self.entrance["to_x"] = self.home_x
+            self.entrance["y"] = self.home_y
         self.persist()
 
     def set_state(self, s, sec=0):
@@ -1171,6 +1692,180 @@ class Pet:
 
     def say(self, text, sec=3.5):
         self.bubble_queue.append((text, sec))
+
+    def say_priority(self, text, sec=3.5):
+        """用户点击的直接反馈：插到气泡队列最前，当前气泡尽快让位，
+        不排在闲聊/成就等旧台词后面（那也是“点了没反应”的帮凶）。"""
+        self.bubble_queue.insert(0, (text, sec))
+        if getattr(self, "bubble_shown", False):
+            self.bubble_until = min(self.bubble_until or 0, time.time())
+
+    def _notify(self, text, kind="ok", action=None, bubble_text=None,
+                sec=4.0):
+        """一次点击的统一反馈（v8.7.4）：面板提示行必写（面板开着
+        时就在眼前），桌宠气泡优先显示。kind: ok/warn/info。
+        v8.7.6：提示自动消失——成功约 4 秒、拦截/去商店约 7 秒
+        后恢复默认一行文案；新消息重置计时（序号递增，旧计时到
+        期也不会误清新消息）；鼠标悬停在提示行上时暂停。"""
+        self._notice_seq = getattr(self, "_notice_seq", 0) + 1
+        self.dashboard_notice = (text, kind, action)
+        self._paint_dashboard_notice()
+        self._paint_subwindow_notices()
+        self._schedule_notice_expiry(
+            self._notice_seq, notice_ttl_ms(kind, action))
+        self.say_priority(bubble_text or text, sec)
+        return kind == "ok"
+
+    # ---- v8.7.6 提示行自动消失 ----
+    def _cancel_notice_timer(self):
+        after = getattr(self, "_notice_after", None)
+        self._notice_after = None
+        if after is not None:
+            try:
+                self.root.after_cancel(after)
+            except Exception:
+                pass
+
+    def _schedule_notice_expiry(self, seq, ms):
+        """给第 seq 条提示排消失计时。计时挂 root（不挂面板），
+        面板关闭/重建/换皮肤/切页签都不影响；悬停中则先记剩余
+        时间，等鼠标移开再排。"""
+        self._cancel_notice_timer()
+        self._notice_remaining_ms = max(0, int(ms))
+        self._notice_deadline = time.monotonic() + ms / 1000.0
+        if getattr(self, "_notice_hover", False):
+            return          # 悬停暂停：移开时按剩余时间续排
+        try:
+            self._notice_after = self.root.after(
+                max(1, int(ms)), lambda s=seq: self._expire_notice(s))
+        except Exception:
+            self._notice_after = None
+
+    def _expire_notice(self, seq):
+        """计时到期：序号对不上说明已有新消息，不误清；悬停中
+        不消失（移开后按剩余时间续排）。"""
+        if seq != getattr(self, "_notice_seq", 0):
+            return
+        self._notice_after = None
+        if getattr(self, "_notice_hover", False):
+            self._notice_remaining_ms = max(
+                600, int((self._notice_deadline
+                          - time.monotonic()) * 1000))
+            return
+        self._reset_notice()
+
+    def _reset_notice(self):
+        """提示恢复默认一行文案（不收起高度，面板不跳动）；
+        商店/任务子窗口顶部提示同步撤掉。"""
+        self._notice_seq = getattr(self, "_notice_seq", 0) + 1
+        self._cancel_notice_timer()
+        self._notice_remaining_ms = 0
+        self.dashboard_notice = NOTICE_DEFAULT
+        self._paint_dashboard_notice()
+        self._paint_subwindow_notices()
+
+    def _notice_hover_enter(self, _event=None):
+        """鼠标悬停提示行：暂停消失（他可能正要去点“去商店”）。"""
+        self._notice_hover = True
+        if getattr(self, "_notice_after", None) is not None:
+            self._notice_remaining_ms = max(
+                600, int((self._notice_deadline
+                          - time.monotonic()) * 1000))
+            self._cancel_notice_timer()
+
+    def _notice_hover_leave(self, _event=None):
+        """鼠标移开提示行：按暂停时剩余时间继续计时。"""
+        self._notice_hover = False
+        text, kind, _action = getattr(
+            self, "dashboard_notice", NOTICE_DEFAULT)
+        if kind == "info" and text == NOTICE_DEFAULT[0]:
+            return                      # 已是默认文案，不用计时
+        remaining = getattr(self, "_notice_remaining_ms", 0)
+        if remaining > 0:
+            self._schedule_notice_expiry(
+                getattr(self, "_notice_seq", 0), remaining)
+
+    def _report_click_error(self, where, exc):
+        """v8.7.5 点击异常兜底：出错绝不静默——提示行写出来、
+        气泡冒一句、error.log 记一行，方便截图/发日志定位。"""
+        text = (f"⚠️ 刚才点击出错了（{type(exc).__name__}: {exc}），"
+                "已拦住、程序没崩；把这句截图发给我就能修")
+        try:
+            with open(os.path.join(HERE, "error.log"), "a",
+                      encoding="utf-8") as f:
+                f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} "
+                        f"[{where}] {type(exc).__name__}: {exc}\n")
+        except Exception:
+            pass
+        try:
+            self._notify(text, kind="warn", sec=6)
+        except Exception:
+            pass
+        return False
+
+    def _tk_callback_error(self, exc, val, tb):
+        """tk 回调异常总闸（菜单/商店按钮/右键菜单等）：默认只打
+        stderr，用户看不见=点了没反应。改走提示行+error.log。"""
+        self._report_click_error("tk-callback", val)
+
+    def _paint_dashboard_notice(self):
+        refs = getattr(self, "dashboard_refs", {}) or {}
+        btn = refs.get("notice")
+        if btn is None:
+            return
+        text, kind, action = getattr(
+            self, "dashboard_notice", ("", "info", None))
+        try:
+            if kind == "warn":
+                bg, fg = THEME["accent_dark"], THEME["accent_fg"]
+            elif kind == "ok":
+                bg, fg = THEME["chip_bg"], THEME["chip_fg"]
+            else:
+                bg, fg = THEME["btn"], THEME["btn_fg"]
+            btn.configure(text=text, bg=bg, fg=fg,
+                          activebackground=bg, activeforeground=fg,
+                          highlightbackground=THEME["btn_border"],
+                          highlightcolor=THEME["btn_border"],
+                          cursor="hand2" if action else "arrow")
+        except Exception:
+            pass
+
+    def _paint_subwindow_notices(self):
+        """商店/任务子窗口顶部提示与面板提示行同步（v8.7.6）：
+        新消息更新文案，提示到期/重置后撤掉标签，不常驻占地方。
+        已销毁窗口的标签顺手清出登记表。"""
+        labels = getattr(self, "_subwindow_notice_labels", None)
+        if not labels:
+            return
+        text, kind, _action = getattr(
+            self, "dashboard_notice", NOTICE_DEFAULT)
+        alive = []
+        for lab in labels:
+            try:
+                if not lab.winfo_exists():
+                    continue
+                if kind == "info":
+                    lab.destroy()       # 恢复默认：子窗口提示撤掉
+                    continue
+                lab.configure(
+                    text=text,
+                    bg=THEME["accent_dark"] if kind == "warn"
+                    else THEME["chip_bg"],
+                    fg=THEME["accent_fg"] if kind == "warn"
+                    else THEME["chip_fg"])
+                alive.append(lab)
+            except Exception:
+                pass
+        self._subwindow_notice_labels = alive
+
+    def _notice_click(self):
+        _text, _kind, action = getattr(
+            self, "dashboard_notice", ("", "info", None))
+        if action == "shop":
+            # 先恢复默认再开商店：商店顶部不再挂着“去商店”提示
+            self._notice_hover = False
+            self._reset_notice()
+            self.open_shop()
 
     def _place_window(self):
         """把根窗口放到让人物画布落在 (x+lean_x, y+lean_y+bob+jy) 的位置。
@@ -1216,14 +1911,16 @@ class Pet:
         self.bubble_size = (w, h + 9)
         c.configure(width=w, height=h + 9)
         c.delete("all")
-        rounded_rect(c, 2, 2, w - 2, h, 11, fill="#ffffff", outline=THEME["border"], width=1.5)
+        self._bubble_text = text
+        rounded_rect(c, 2, 2, w - 2, h, 11, fill=THEME["bubble_bg"],
+                     outline=THEME["bubble_border"], width=1.5)
         c.create_polygon(w // 2 - 7, h - 2, w // 2 + 7, h - 2, w // 2, h + 8,
-                         fill="#ffffff", outline="")
+                         fill=THEME["bubble_bg"], outline="")
         c.create_line(w // 2 - 7, h - 1, w // 2, h + 8, w // 2 + 7, h - 1,
-                      fill=THEME["border"], width=1.5)
+                      fill=THEME["bubble_border"], width=1.5)
         for i, t in enumerate(lines):
             c.create_text(w / 2, 10 + lh * i + lh / 2 - 1, text=t,
-                          fill="#6b4a5a", font=fnt)
+                          fill=THEME["bubble_fg"], font=fnt)
 
     def hearts(self, n=6):
         for _ in range(n):
@@ -1330,7 +2027,7 @@ class Pet:
             self.pat_combo = self.pat_combo + 1 if now - self.last_pat < 3 else 1
             self.last_pat = now
             self.save["combo_best"] = max(self.save.get("combo_best", 0), self.pat_combo)
-            self.save["pats"] += 1
+            self.save["pats"] = int(self.save.get("pats") or 0) + 1
             self.bump_mood(2)
             self.track("pats")
             self.shift_trait("intimacy", 0.3)
@@ -1369,6 +2066,11 @@ class Pet:
             self.falling = True
             self.vy = 0
             self.set_state("surprise")
+            # 落点（正下方地面）就是新锚点，散步回来回这里
+            self._set_anchor(self.x, self.floor)
+        elif self.moved:
+            # v8.7.2：用户把她放下的位置成为锚点（持久化）
+            self._set_anchor(self.x, self.y)
         self.drag = None
 
     def do_jump(self, e):
@@ -1379,6 +2081,8 @@ class Pet:
     def toggle_follow(self):
         self.follow = not self.follow
         self.wander = None
+        if not self.follow:
+            self._set_anchor(self.x, self.y, persist=False)
         self.say("我跟着你走！" if self.follow else "那我待在这里啦")
         self.persist()
 
@@ -1393,6 +2097,9 @@ class Pet:
         self.falling = False
         self.vy = 0
         self.seat_xy = (self.x, self.y)   # 从当前位置出发，不瞬移
+        if not self.sit_window:
+            # 从窗口上下来时坐的位置成为锚点
+            self._set_anchor(self.x, self.y, persist=False)
         self.say("我坐到窗口上去啦" if self.sit_window else "下来啦")
         self.persist()
 
@@ -1555,12 +2262,74 @@ class Pet:
             except Exception:
                 pass
 
+    def _screen_bounds(self):
+        """虚拟桌面范围（多显示器时含副屏，左/上可为负）；拿不到就用主屏。"""
+        try:
+            vx, vy = self.root.winfo_vrootx(), self.root.winfo_vrooty()
+            vw, vh = self.root.winfo_vrootwidth(), self.root.winfo_vrootheight()
+            if vw > 0 and vh > 0:
+                return (vx, vy, vx + vw, vy + vh)
+        except Exception:
+            pass
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        return (0, 0, sw, sh)
+
+    def _anchor(self):
+        """当前锚点（夹回屏幕内）；没解析过就按存档/默认算。"""
+        if getattr(self, "home_x", None) is None:
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            self.home_x, self.home_y = resolve_anchor(
+                self.save, self.w, self.h, sw, sh, self.floor,
+                bounds=self._screen_bounds())
+        self.home_x, self.home_y = clamp_anchor(
+            self.home_x, self.home_y, self.w, self.h, self._screen_bounds())
+        return self.home_x, self.home_y
+
+    def _set_anchor(self, x, y, persist=True):
+        """把 (x,y) 设为锚点：夹回屏幕、同步散步终点、按需存档。"""
+        self.home_x, self.home_y = clamp_anchor(
+            x, y, self.w, self.h, self._screen_bounds())
+        if getattr(self, "walk_tour", None):
+            self.walk_tour["pts"][-1] = (self.home_x, self.home_y)
+        wd = getattr(self, "wander", None)
+        if isinstance(wd, dict) and wd.get("phase") == "return":
+            wd["tx"], wd["ty"] = self.home_x, self.home_y
+        if getattr(self, "fetch", None):
+            self.fetch["home_x"], self.fetch["home_y"] = \
+                self.home_x, self.home_y
+        if persist:
+            self.persist()
+        return self.home_x, self.home_y
+
     def home(self):
+        """回到锚点（用户上次放她的位置），不是写死的右下角。"""
         self.entrance = None
         self.sit_window = False
-        self.x = self.root.winfo_screenwidth() - self.w - 70
-        self.y = self.floor
+        self.walk_tour = None
+        self.wander = None
+        self.x, self.y = self._anchor()
+        self._last_xy = (self.x, self.y)
         self.falling = False
+        self.set_state("wave", 1.4)
+        self.say("回到我的位置啦", 2.5)
+        self.persist()
+
+    def home_reset(self):
+        """锚点重置回默认右下角，她也立刻过去。"""
+        self.entrance = None
+        self.sit_window = False
+        self.walk_tour = None
+        self.wander = None
+        sw = self.root.winfo_screenwidth()
+        dx, dy = default_anchor(sw, self.w, self.floor)
+        self._set_anchor(dx, dy, persist=False)
+        self.x, self.y = self.home_x, self.home_y
+        self._last_xy = (self.x, self.y)
+        self.falling = False
+        self.set_state("wave", 1.4)
+        self.say("回到右下角啦，以后散步也回这里", 3)
         self.persist()
 
     # ---- v8.7 入场 / 退场 / 状态低提醒 ----
@@ -1588,10 +2357,11 @@ class Pet:
         ent, self.entrance = self.entrance, None
         if ent is None:
             return
+        self.x, self.y = self._set_anchor(ent["to_x"], ent["y"],
+                                          persist=False)
+        self._last_xy = (self.x, self.y)
         sw = self.root.winfo_screenwidth()
-        self.x = max(0, min(ent["to_x"], max(0, sw - self.w)))
-        self.y = ent["y"]
-        self.facing = 1
+        self.facing = -1 if self.x + self.w / 2 >= sw / 2 else 1
         self.set_state("wave", 1.6)
         if not ent["greeted"]:
             self.say(self._greeting)
@@ -1602,10 +2372,10 @@ class Pet:
         ent, self.entrance = self.entrance, None
         if ent is None:
             return
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        self.x = max(0, min(self.x, max(0, sw - self.w)))
-        self.y = max(0, min(self.y, max(0, sh - self.h)))
-        self.facing = 1
+        self.x, self.y = self._set_anchor(self.x, self.y, persist=False)
+        self._last_xy = (self.x, self.y)
+        sw = self.root.winfo_screenwidth()
+        self.facing = -1 if self.x + self.w / 2 >= sw / 2 else 1
         if not ent["greeted"]:
             self.say(self._greeting)
 
@@ -1623,7 +2393,11 @@ class Pet:
         self.state_until = 0
         self.x = ent["from_x"] + (ent["to_x"] - ent["from_x"]) * progress
         self.y = ent["y"] - hop
-        self.facing = -1 if phase == "walk" else 1
+        if phase == "walk":
+            self.facing = ent.get("facing", -1)
+        else:
+            sw = self.root.winfo_screenwidth()
+            self.facing = -1 if ent["to_x"] + self.w / 2 >= sw / 2 else 1
         if not ent["greeted"] and elapsed >= ENTRANCE_GREET_AT:
             ent["greeted"] = True
             self.say(self._greeting)
@@ -1653,6 +2427,7 @@ class Pet:
             except Exception:
                 pass
         self.windows = {}
+        self._scroll_windows = {}
         # 预生成变小用的缩放图（wave/cheer × 当前朝向 × 7 档），
         # 退场每帧只换图不重缩放，60fps 不卡
         self.exit_imgs = {}
@@ -1766,21 +2541,35 @@ class Pet:
 
     def feed(self, food):
         name, price, hunger_gain, mood_gain, _health, aff, pose, line, _stage = FOOD_ITEMS[food]
+        if getattr(self, "entrance", None):
+            return self._notify("她正在走进来，等她站稳再喂哦",
+                                kind="warn")
+        if getattr(self, "hide", None):
+            return self._notify("她正躲着呢，找到她再喂吧", kind="warn")
+        if getattr(self, "game", None):
+            return self._notify("接爱心游戏进行中，打完这一局再喂吧",
+                                kind="warn")
+        block = feed_block(food, self.hunger,
+                           self.save.get("inventory", {}),
+                           self.save.get("coins", 0),
+                           stage_of(self.level())[0])
+        if block is not None:
+            text, action = block
+            return self._notify(text, kind="warn", action=action)
+        inv_left = None
         if price > 0:
             inv = self.save.setdefault("inventory", {})
-            if inv.get(food, 0) <= 0:
-                self.say(f"背包里没有{name}啦，去商店买吧", 3.5)
-                return
             inv[food] -= 1
+            inv_left = inv[food]
         self.sleeping = False
-        self.save["feeds"] += 1
+        self.save["feeds"] = int(self.save.get("feeds") or 0) + 1
         tried = self.save.setdefault("foods_tried", [])
         if food not in tried:
             tried.append(food)
+        hunger_before, mood_before = self.hunger, self.mood
         self.hunger = min(100, self.hunger + hunger_gain)
         self.cleanliness = max(0, self.cleanliness - 2)
         self.set_state(pose, 3.0)
-        self.say(line)
         self.hearts(8)
         self.bump_mood(mood_gain)
         cooking_bonus = 2 if self.skill_lv("cooking") >= 6 else \
@@ -1790,10 +2579,16 @@ class Pet:
         self.shift_trait("intimacy", 0.5)
         self.gain_skill("cooking", 10)
         self.gain_xp(6)
-        self.add_affection(aff + cooking_bonus)
+        self.add_affection(aff + cooking_bonus)   # 附带心情+2
         if self.save["feeds"] % 10 == 0:
             self.add_stars(2)
         self.check_achievements()
+        return self._notify(
+            feed_success_text(food, hunger_before, self.hunger,
+                              mood_before, self.mood,
+                              aff + cooking_bonus, inv_left),
+            bubble_text=f"{line}（饱腹 {int(hunger_before)}→"
+                        f"{int(self.hunger)}）")
 
     def show_status(self):
         s = self.save
@@ -1809,20 +2604,25 @@ class Pet:
         self.pomodoro_kind = kind
         if kind == "focus":
             self.set_state("think", 4)
-            self.say(f"开始专注 {minutes} 分钟，我陪你一起学")
-        else:
-            self.set_state("tea", 4)
-            self.say(f"休息 {minutes} 分钟，喝口茶吧")
+            return self._notify(f"🍅 开始专注 {minutes} 分钟，我陪你一起学")
+        self.set_state("tea", 4)
+        return self._notify(f"🍵 休息 {minutes} 分钟，喝口茶吧")
 
     def cancel_pomodoro(self):
         self.pomodoro_end = None
-        self.say("番茄钟取消啦")
+        return self._notify("番茄钟取消啦", kind="warn")
 
     def start_game(self):
+        if self.game:
+            left = max(0, int(self.game["end"] - time.time()))
+            return self._notify(
+                f"接爱心进行中（已接 {self.game['score']} 颗，"
+                f"还剩 {left} 秒），打完再开新局", kind="warn")
         self.game = {"score": 0, "end": time.time() + 30, "hearts": [],
                      "next_spawn": 0}
         self.set_state("cheer", 1.5)
-        self.say("接爱心开始！拖动我去接掉下来的爱心，30 秒！", 4)
+        return self._notify("💗 接爱心开始！拖动她去接掉下来的爱心，30 秒",
+                            bubble_text="接爱心开始！拖动我去接掉下来的爱心，30 秒！")
 
     def end_game(self):
         g, self.game = self.game, None
@@ -1855,7 +2655,7 @@ class Pet:
         if res == "win":
             self.save["rps_w"] = self.save.get("rps_w", 0) + 1
             self.set_state("pout", 2.0)
-            self.say(f"你{mine[1]} vs 我{her[1]}……你赢啦！⭐+1", 4)
+            self._notify(f"✊ 你{mine[1]} vs 我{her[1]}……你赢啦！⭐+1，心情+10、🪙+8", sec=4)
             self.bump_mood(8)
             self.track("rps_win")
             self.add_coins(8)
@@ -1865,7 +2665,7 @@ class Pet:
         elif res == "lose":
             self.save["rps_l"] = self.save.get("rps_l", 0) + 1
             self.set_state("cheer", 2.0)
-            self.say(f"你{mine[1]} vs 我{her[1]}，我赢啦！嘿嘿", 4)
+            self._notify(f"✊ 你{mine[1]} vs 我{her[1]}，我赢啦！嘿嘿，心情+7、🪙+2", sec=4)
             self.bump_mood(5)
             self.add_coins(2)
             self.gain_xp(3)
@@ -1873,7 +2673,7 @@ class Pet:
         else:
             self.save["rps_d"] = self.save.get("rps_d", 0) + 1
             self.set_state("shy", 1.8)
-            self.say(f"都是{mine[1]}，平局！再来？", 3.5)
+            self._notify(f"✊ 都是{mine[1]}，平局！再来？心情+4", sec=3.5)
             self.bump_mood(4)
             self.gain_xp(4)
         self.shift_trait("lively", 0.5)
@@ -1882,17 +2682,22 @@ class Pet:
 
     def start_fetch(self):
         if self.fetch or self.hide:
-            return
+            return self._notify(
+                "已经在玩扔球啦，等她捡回来" if self.fetch
+                else "她正躲着呢，找到她再扔球", kind="warn")
         self.sit_window = False
         sw = self.root.winfo_screenwidth()
         direction = 1 if self.x < sw / 2 else -1
         dist = random.randint(320, 620)
         tx = max(30, min(sw - 60, self.x + direction * dist))
+        hx, hy = self._anchor()
         self.fetch = {"phase": "throw", "ball": [self.x + self.w / 2, self.y + self.h * 0.4],
-                      "vx": (tx - self.x) / 26.0, "vy": -11.0, "home_x": self.x,
+                      "vx": (tx - self.x) / 26.0, "vy": -11.0,
+                      "home_x": hx, "home_y": hy,
                       "pause_until": 0}
         self.set_state("wave", 1.0)
-        self.say("扔球啦！我去捡！", 2.5)
+        return self._notify("🎾 球扔出去啦，她去捡了，捡完回锚点",
+                            bubble_text="扔球啦！我去捡！", sec=2.5)
 
     def update_fetch(self, now, f=1.0):
         f = self.fetch
@@ -1906,9 +2711,11 @@ class Pet:
                 f["phase"] = "chase"
         elif f["phase"] in ("chase", "return"):
             target = f["ball"][0] - self.w / 2 if f["phase"] == "chase" else f["home_x"]
+            target_y = self.floor if f["phase"] == "chase" else f.get("home_y", self.floor)
             dx = target - self.x
-            self.facing = 1 if dx > 0 else -1
-            if abs(dx) < 8:
+            if abs(dx) > 2:
+                self.facing = 1 if dx > 0 else -1
+            if abs(dx) < 8 and abs(target_y - self.y) < 10:
                 if f["phase"] == "chase":
                     f["phase"] = "pickup"
                     f["pause_until"] = now + 0.7
@@ -1934,8 +2741,8 @@ class Pet:
                     self.check_achievements()
             else:
                 self.x += max(-6.5 * f, min(6.5 * f, dx))
-                self.y += (self.floor - self.y) * 0.3
-                self.state = "walk1" if int(now * 6) % 2 == 0 else "walk2"
+                self.y += (target_y - self.y) * 0.3
+                self.state = "walk1"   # 帧/起伏由 tick 走路动画统一推进
                 self.state_until = 0
                 if f["phase"] == "return":
                     f["ball"] = [self.x + self.w / 2 + self.facing * self.w * 0.3,
@@ -1945,7 +2752,9 @@ class Pet:
 
     def start_hide(self):
         if self.hide or self.fetch:
-            return
+            return self._notify(
+                "已经在躲猫猫啦，去找她吧" if self.hide
+                else "她正捡球呢，回来再躲猫猫", kind="warn")
         self.sit_window = False
         self.follow = False
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
@@ -1961,17 +2770,23 @@ class Pet:
             self.y = -self.h * 0.55
         self.hide = {"end": time.time() + 60, "next_hint": time.time() + 5}
         self.set_state("shy")
-        self.say("躲猫猫开始！我藏好啦，来找我~（点到我算找到）", 4)
         self.bump_mood(5)
+        return self._notify("🙈 躲猫猫开始！她藏到屏幕边缘了，点到她算找到",
+                            bubble_text="躲猫猫开始！我藏好啦，来找我~", sec=4)
 
     def found_hide(self):
         self.hide = None
-        sw = self.root.winfo_screenwidth()
-        self.x = max(10, min(sw - self.w - 10, self.x))
-        self.y = max(10, min(self.floor, self.y))
+        # 从藏身的边缘走回锚点（不瞬移），到了再欢呼
+        self.x, self.y = clamp_anchor(self.x, self.y, self.w, self.h,
+                                      self._screen_bounds())
+        self._last_xy = (self.x, self.y)
+        hx, hy = self._anchor()
+        self.wander = {"tx": hx, "ty": hy, "phase": "return",
+                       "pause_until": 0, "arrive_state": "cheer"}
+        self.state = "walk1"
+        self.state_until = 0
         self.save["hide_found"] = self.save.get("hide_found", 0) + 1
-        self.set_state("cheer", 2.4)
-        self.say("被找到啦！你好厉害 ⭐+2", 4)
+        self.say("被找到啦！你好厉害 ⭐+2，我走回去啦", 4)
         self.hearts(12)
         self.bump_mood(12)
         self.track("hide")
@@ -1986,7 +2801,6 @@ class Pet:
         self.party_end = time.time() + 30 + (15 if self.skill_lv("dance") >= 3 else 0)
         self.party_next = 0
         self.save["parties"] = self.save.get("parties", 0) + 1
-        self.say("跳舞派对！♪♫", 3)
         self.bump_mood(15)
         self.energy = max(0, self.energy - 6)
         self.track("party")
@@ -1996,15 +2810,17 @@ class Pet:
         self.gain_xp(12)
         self.add_affection(3)
         self.check_achievements()
+        return self._notify("💃 跳舞派对开始啦，心情+17，精力-6",
+                            bubble_text="跳舞派对！♪♫", sec=3)
 
     def fortune(self):
         text, _stars = random.choice(FORTUNES)
         self.save["fortunes"] = self.save.get("fortunes", 0) + 1
         self.set_state("think", 1.6)
-        self.say(f"今日运势：{text}", 6)
         self.bump_mood(3)
         self.gain_xp(2)
         self.persist()
+        return self._notify(f"🔮 今日运势：{text}", sec=6)
 
     def wear_accessory(self, key):
         name, need_lv, cost = ACCESSORIES[key]
@@ -2018,13 +2834,20 @@ class Pet:
                 unlocked.append(key)
                 self.say(f"用 ⭐{cost} 解锁了{name}！", 4)
             else:
-                self.say(f"{name} 还没解锁：好感「{LEVELS[need_lv][1]}」或 ⭐{cost}", 4)
-                return
+                return self._notify(
+                    f"{name}还没解锁：好感「{LEVELS[need_lv][1]}」或"
+                    f"⭐{cost}（你有⭐{self.save.get('stars', 0)}，"
+                    f"还差⭐{cost - self.save.get('stars', 0)}）",
+                    kind="warn")
         self.accessory = None if self.accessory == key else key
         self.set_state("shy" if self.accessory else "wave", 1.8)
-        self.say(f"戴上{name}啦，好看吗？" if self.accessory else "摘下来啦", 3)
         self.bump_mood(5)
         self.persist()
+        return self._notify(
+            f"✅ 戴上{name}啦，心情+5" if self.accessory
+            else f"摘下{name}啦",
+            bubble_text=f"戴上{name}啦，好看吗？" if self.accessory
+            else "摘下来啦", sec=3)
 
     def draw_accessory(self, c, dx=0, dy=0):
         if not self.accessory:
@@ -2143,11 +2966,14 @@ class Pet:
 
     # ---- 照顾动作 ----
     def bath(self):
+        if self.cleanliness >= 100:
+            return self._notify("清洁已经满啦（100/100），不用再洗，"
+                                "等她玩脏一点再洗吧", kind="warn")
+        clean_before = int(self.cleanliness)
         self.save["baths"] = self.save.get("baths", 0) + 1
         self.cleanliness = 100
         self.bump_mood(8)
         self.set_state("shy", 2.0)
-        self.say("洗香香啦，泡泡好舒服~", 4)
         for _ in range(14):
             self.particles.append([self.w / 2 + random.randint(-40, 40),
                                    self.h * random.uniform(0.2, 0.8),
@@ -2155,25 +2981,34 @@ class Pet:
                                    random.choice("○◎🫧"), "#a5d8ff"])
         self.track("baths")
         self.gain_xp(8)
-        self.add_affection(2)
+        self.add_affection(2)   # 附带心情+2，合计心情+10
+        return self._notify(
+            f"✅ 洗香香啦：清洁 {clean_before}→100，心情+10，好感+2",
+            bubble_text="洗香香啦，泡泡好舒服~")
 
     def toggle_sleep(self):
         self.sleeping = not self.sleeping
         if self.sleeping:
             self.set_state("sleep")
-            self.say("晚安……叫我点一下我就醒", 4)
-        else:
-            self.set_state("stretch", 1.8)
-            self.say("醒啦！精神满满", 3)
+            return self._notify(
+                f"💤 她睡着啦：精力+30/小时（现在{int(self.energy)}），"
+                "再点一次叫醒她",
+                bubble_text="晚安……叫我点一下我就醒")
+        self.set_state("stretch", 1.8)
+        return self._notify(f"☀️ 醒啦！当前精力 {int(self.energy)}/100",
+                            bubble_text="醒啦！精神满满", sec=3)
 
     def start_study(self):
         if self.study_end:
-            self.say("已经在学习啦，学完这 10 分钟嘛", 3)
-            return
+            left = max(0, int(self.study_end - time.time()))
+            return self._notify(
+                f"已经在学习啦，还剩 {left // 60} 分 {left % 60:02d} 秒，"
+                "学完有学识+30、🪙+30", kind="warn", sec=3)
         self.sleeping = False
         self.study_end = time.time() + 600
         self.set_state("think", 4)
-        self.say("学习 10 分钟开始，我认真读书陪你", 4)
+        return self._notify("📖 学习 10 分钟开始啦，学完学识+30、🪙+30",
+                            bubble_text="学习 10 分钟开始，我认真读书陪你")
 
     def check_study(self, now):
         if self.study_end and now >= self.study_end:
@@ -2195,14 +3030,19 @@ class Pet:
 
     def start_walk_tour(self):
         if self.walk_tour or self.fetch or self.hide:
-            return
+            return self._notify(
+                "已经在散步啦，等她绕完一圈回来" if self.walk_tour
+                else "她正捡球呢，回来再散步" if self.fetch
+                else "她正躲着呢，找到她再散步", kind="warn")
         self.sit_window = False
         self.sleeping = False
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        pts = [(40, self.floor), (40, 60), (sw - self.w - 40, 60),
-               (sw - self.w - 40, self.floor), (sw - self.w - 70, self.floor)]
+        sw = self.root.winfo_screenwidth()
+        # 最后一站是锚点：放左下角就回左下角，不再回写死的右下角
+        pts = walk_tour_points(self._anchor(), self.w, sw, self.floor)
         self.walk_tour = {"pts": pts, "i": 0}
-        self.say("散步去啦，绕屏幕一圈~", 3.5)
+        return self._notify("🚶 散步去啦，绕屏幕一圈，散完回锚点（心情+14）",
+                            bubble_text="散步去啦，绕屏幕一圈，散完回这里~",
+                            sec=3.5)
 
     def update_walk_tour(self, now, f):
         wt = self.walk_tour
@@ -2213,6 +3053,7 @@ class Pet:
             wt["i"] += 1
             if wt["i"] >= len(wt["pts"]):
                 self.walk_tour = None
+                self.x, self.y = self._anchor()   # 精确落回锚点
                 self.save["walks"] = self.save.get("walks", 0) + 1
                 self.energy = max(0, self.energy - 8)
                 self.cleanliness = max(0, self.cleanliness - 6)
@@ -2225,22 +3066,27 @@ class Pet:
                 self.gain_xp(15)
                 self.add_affection(2)
             return
-        self.facing = 1 if dx > 0 else -1
+        if abs(dx) > 2:
+            self.facing = 1 if dx > 0 else -1
         step = 3.2 * f * (1 + 0.05 * (self.skill_lv("sport") - 1))
         self.x += dx / d * step
         self.y += dy / d * step
-        self.state = "walk1" if int(now * 5) % 2 == 0 else "walk2"
+        self.state = "walk1"   # 帧/起伏由 tick 走路动画统一推进
         self.state_until = 0
 
     def use_toy(self, key):
-        name, _price, mood_gain, skill, line = TOY_ITEMS[key]
+        name, price, mood_gain, skill, line = TOY_ITEMS[key]
         if key not in self.save.get("toys_owned", []):
-            self.say(f"还没买{name}，去商店看看吧", 3.5)
-            return
+            coins = self.save.get("coins", 0)
+            short = f"，还差🪙{price - coins}" if coins < price else ""
+            return self._notify(
+                f"还没买{name}——点这里去商店买"
+                f"（🪙{price}，你有🪙{coins}{short}）",
+                kind="warn", action="shop", sec=3.5)
+        mood_before = self.mood
         self.save["toys_used"] = self.save.get("toys_used", 0) + 1
         self.sleeping = False
         self.bump_mood(mood_gain)
-        self.say(line, 4)
         if key == "guitar":
             self.set_state("dance", 5); self.notes(8)
         elif key == "bubble":
@@ -2258,7 +3104,11 @@ class Pet:
         self.shift_trait("lively" if skill == "sport" else "quiet", 0.8)
         self.gain_skill(skill, 12)
         self.gain_xp(8)
-        self.add_affection(2)
+        self.add_affection(2)   # 附带心情+2
+        return self._notify(
+            f"✅ 玩{name}：心情 {int(mood_before)}→{int(self.mood)}，"
+            f"{SKILLS[skill]}+12，好感+2",
+            bubble_text=line)
 
     def random_event(self, now):
         self.next_event = now + random.uniform(1200, 2400)
@@ -2295,61 +3145,76 @@ class Pet:
             name, price = FOOD_ITEMS[key][0], FOOD_ITEMS[key][1]
             stage_need = FOOD_ITEMS[key][8]
             if stage_of(self.level())[0] < stage_need:
-                self.say(f"{name} 要「{STAGES[stage_need][1]}」阶段才能买哦", 4)
-                return False
+                return self._notify(
+                    f"{name}要「{STAGES[stage_need][1]}」阶段才能买"
+                    f"（现在 Lv.{self.level()}）", kind="warn")
         else:
             name, price = TOY_ITEMS[key][0], TOY_ITEMS[key][1]
             if key in self.save.get("toys_owned", []):
-                self.say(f"{name} 已经有啦", 3)
-                return False
+                return self._notify(f"{name} 已经有啦，在面板心情类里玩",
+                                    kind="warn", sec=3)
         if self.save.get("coins", 0) < price:
-            self.say(f"金币不够啦，{name} 要 🪙{price}，你有 🪙{self.save.get('coins',0)}", 4)
-            return False
+            coins = self.save.get("coins", 0)
+            return self._notify(
+                f"金币不够：{name}要🪙{price}，你有🪙{coins}，"
+                f"还差🪙{price - coins}", kind="warn")
         self.save["coins"] -= price
         if kind == "food":
             inv = self.save.setdefault("inventory", {})
             inv[key] = inv.get(key, 0) + 1
+            detail = f"背包×{inv[key]}，回面板饱腹类就能喂"
         else:
             self.save.setdefault("toys_owned", []).append(key)
-        self.say(f"买到{name}啦！", 3.5)
+            detail = "在面板心情类里玩"
         self.hearts(6)
         self.persist()
         self.check_achievements()
-        return True
+        return self._notify(
+            f"✅ 买到{name}啦（-🪙{price}，还剩🪙{self.save['coins']}），"
+            f"{detail}", bubble_text=f"买到{name}啦！", sec=3.5)
 
     def claim_quest(self, quest, bucket):
         qid, name, metric, target, coins, xp = QUEST_BY_ID[quest["id"]]
         progress = bucket.get(metric, 0)
         if quest.get("claimed"):
-            self.say("这个任务奖励已经领过啦", 3)
-            return False
+            return self._notify(f"「{name}」奖励已经领过啦", kind="warn",
+                                sec=3)
         if progress < target:
-            self.say(f"「{name}」还没完成（{progress}/{target}）", 3.5)
-            return False
+            return self._notify(
+                f"「{name}」还没完成（{progress}/{target}），"
+                f"还差 {target - progress}", kind="warn", sec=3.5)
         quest["claimed"] = True
         self.save["quests_claimed"] = self.save.get("quests_claimed", 0) + 1
-        self.say(f"任务完成：{name}！🪙+{coins}", 5)
         self.hearts(10)
         self.add_coins(coins)
         self.gain_xp(xp)
         self.persist()
         self.check_achievements()
-        return True
+        return self._notify(
+            f"✅ 任务完成：{name}！🪙+{coins}（共有🪙{self.save.get('coins', 0)}）、"
+            f"经验+{xp}", sec=5)
 
     # ---- 窗口（状态/商店/任务/日记/图鉴）----
-    def _window(self, title, w=560, h=520):
+    def _window(self, title, w=560, h=520, scroll=True):
+        """子窗口：居中打开；默认可滚动（canvas+滚动条，滚轮走全局
+        路由，悬停按钮/卡片上也能滚），内容建完后按实际高度自适应
+        窗口高（装得下全显示、装不下滚轮滚），不再下面显示不全。
+        返回内容容器（scroll 时是内层 frame，调用方照常 pack）。"""
+        self._hide_tooltip()
         old = self.windows.get(title)
         if old is not None:
             try:
                 old.destroy()
             except Exception:
                 pass
+        self._scroll_windows.pop(title, None)
         win = tk.Toplevel(self.root)
         win.title(title)
-        # 小屏幕/高缩放下也不超出屏幕宽
-        w = max(360, min(w, self.root.winfo_screenwidth() - 40))
-        h = max(360, min(h, self.root.winfo_screenheight() - 80))
-        win.geometry(f"{w}x{h}")
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        w = max(360, min(w, sw - 40))
+        h = fit_window_height(h, sh)
+        x, y = centered_position(w, h, sw, sh)
+        win.geometry(f"{w}x{h}+{x}+{y}")
         win.configure(bg=THEME["bg"])
         win.attributes("-topmost", self.topmost)
         try:
@@ -2357,7 +3222,107 @@ class Pet:
         except Exception:
             pass
         self.windows[title] = win
-        return win
+        win.protocol("WM_DELETE_WINDOW",
+                     lambda t=title, wn=win: self._close_subwindow(t, wn))
+        if not scroll:
+            return win
+        outer = tk.Frame(win, bg=THEME["bg"])
+        outer.pack(fill="both", expand=True)
+        canvas = tk.Canvas(outer, bg=THEME["bg"], highlightthickness=0,
+                           bd=0)
+        bar = tk.Scrollbar(outer, orient="vertical", command=canvas.yview,
+                           width=10, bd=0, relief="flat",
+                           highlightthickness=0, bg=THEME["btn"],
+                           troughcolor=THEME["bg"],
+                           activebackground=THEME["btn_hover"])
+        canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(canvas, bg=THEME["bg"])
+        inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(
+            scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(
+            inner_id, width=e.width))
+        self._scroll_windows[title] = {"win": win, "inner": inner,
+                                       "canvas": canvas, "bar": bar,
+                                       "w": w}
+        # 内容是调用方同步建的，after_idle 时已建完：按实际高度定窗高
+        win.after_idle(lambda t=title: self._fit_subwindow(t))
+        return inner
+
+    def _close_subwindow(self, title, win):
+        self._hide_tooltip()
+        self._scroll_windows.pop(title, None)
+        if self.windows.get(title) is win:
+            self.windows.pop(title, None)
+        try:
+            win.destroy()
+        except Exception:
+            pass
+
+    def _fit_subwindow(self, title):
+        """按内容实际高度调整子窗口：装得下全显示并收起滚动条，
+        装不下顶到屏高-80 并保留滚动条；调整后重新居中。"""
+        meta = self._scroll_windows.get(title)
+        if not meta:
+            return
+        win, inner, canvas, bar = (meta["win"], meta["inner"],
+                                   meta["canvas"], meta["bar"])
+        try:
+            if not win.winfo_exists():
+                return
+            inner.update_idletasks()
+            req_h = inner.winfo_reqheight()
+            req_w = inner.winfo_reqwidth()
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            w = max(meta["w"], min(req_w + 12, sw - 40))
+            h = fit_window_height(req_h, sh)
+            if req_h <= h:
+                bar.pack_forget()          # 全显示，不需要滚动条
+            elif not bar.winfo_ismapped():
+                bar.pack(side="right", fill="y")
+            x, y = centered_position(w, h, sw, sh)
+            win.geometry(f"{w}x{h}+{x}+{y}")
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+
+    def _global_wheel(self, event):
+        """全局滚轮路由：按事件所在顶层窗口分发到面板/子窗口的滚动
+        区域。bind_all 保证悬停在按钮/卡片/状态条上滚轮也生效；
+        滚动前收起 tooltip 不残留。"""
+        try:
+            top = event.widget.winfo_toplevel()
+        except Exception:
+            return
+        if getattr(event, "num", None) == 4:
+            delta = -1
+        elif getattr(event, "num", None) == 5:
+            delta = 1
+        else:
+            delta = -1 if event.delta > 0 else 1
+        # 悬停在 tooltip 上滚动：转给面板（tooltip 是它上面冒的）
+        if self._tooltip is not None and top is self._tooltip:
+            top = self.dashboard
+        for meta in list(self._scroll_windows.values()):
+            if meta["win"] is top:
+                self._hide_tooltip()
+                try:
+                    meta["canvas"].yview_scroll(delta * 3, "units")
+                except Exception:
+                    pass
+                return
+        if self.dashboard is not None and top is self.dashboard:
+            self._hide_tooltip()
+            canvas = self.dashboard_refs.get("content_canvas")
+            if canvas is not None:
+                try:
+                    canvas.yview_scroll(delta * 3, "units")
+                except Exception:
+                    pass
 
     def _header(self, win, text, size=15):
         tk.Label(win, text=text, bg=THEME["bg"], fg=THEME["title"],
@@ -2367,13 +3332,48 @@ class Pet:
         tk.Label(win, text=text, bg=THEME["bg"], fg=THEME["accent_dark"],
                  font=(THEME["font"], 11, "bold")).pack(pady=(10, 3))
 
-    def _btn(self, parent, text, command, fill_x=True):
+    def _style_button(self, b, accent=False, dim=False):
+        """v8.7.3 按钮皮肤：描边+悬停/按下/禁用态全走当前主题。
+        悬停回调读实时 THEME，换皮肤后旧按钮也不会串色。
+        v8.7.4 dim=灰显（×0/已满/未拥有）：只是视觉区分，按钮仍
+        可点，点了在面板提示行说明原因，绝不做成点了没反应的死键。"""
+        b._accent = accent
+        b._dim = dim
+        def paint(hover=False):
+            if dim:
+                b.configure(bg=THEME["btn"] if hover else THEME["disabled_bg"],
+                            fg=THEME["btn_fg"] if hover else THEME["disabled_fg"],
+                            activebackground=THEME["btn_pressed"],
+                            activeforeground=THEME["btn_hover_fg"],
+                            highlightbackground=THEME["border"],
+                            highlightcolor=THEME["border"])
+            elif accent:
+                b.configure(bg=THEME["accent_dark"] if hover else THEME["accent"],
+                            fg=THEME["accent_fg"],
+                            activebackground=THEME["accent_dark"],
+                            activeforeground=THEME["accent_fg"],
+                            highlightbackground=THEME["accent_dark"],
+                            highlightcolor=THEME["accent_dark"])
+            else:
+                b.configure(bg=THEME["btn_hover"] if hover else THEME["btn"],
+                            fg=THEME["btn_hover_fg"] if hover else THEME["btn_fg"],
+                            activebackground=THEME["btn_pressed"],
+                            activeforeground=THEME["btn_hover_fg"],
+                            highlightbackground=THEME["btn_border"],
+                            highlightcolor=THEME["btn_border"])
+            b.configure(disabledforeground=THEME["disabled_fg"])
+        b._paint = paint
+        paint()
+        b.bind("<Enter>", lambda e: paint(True), add="+")
+        b.bind("<Leave>", lambda e: paint(False), add="+")
+        return b
+
+    def _btn(self, parent, text, command, fill_x=True, tooltip=""):
         b = tk.Button(parent, text=text, command=command, relief="flat", bd=0,
-                      bg=THEME["btn"], fg=THEME["ink"], activebackground=THEME["btn_hover"],
-                      activeforeground=THEME["title"], cursor="hand2",
+                      highlightthickness=1, cursor="hand2",
                       font=(THEME["font"], 10), pady=5, padx=8, wraplength=480)
-        b.bind("<Enter>", lambda e: b.configure(bg=THEME["btn_hover"]))
-        b.bind("<Leave>", lambda e: b.configure(bg=THEME["btn"]))
+        self._style_button(b)
+        self._attach_tooltip(b, tooltip)
         if fill_x:
             b.pack(fill="x", padx=28, pady=2)
         else:
@@ -2398,7 +3398,7 @@ class Pet:
         self.ensure_day()
         lv, into, need = level_from_xp(self.save.get("xp", 0))
         _i, stage_name, _m = stage_of(lv)
-        win = self._window("小叽的养成状态", 560, 600)
+        win = self._window("小叽的养成状态", 560, 680)
         tk.Label(win, text=f"小叽 · Lv.{lv}「{stage_name}」",
                  bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 16, "bold")).pack(pady=8)
         self._bar(win, "经验", 100 * into / need if need else 100, "#ff8fab",
@@ -2432,10 +3432,33 @@ class Pet:
         tk.Label(win, text=f"背包：{inv_text}\n玩具：{toys}",
                  bg=THEME["bg"], fg=THEME["ink"], font=("Microsoft YaHei", 10),
                  wraplength=500, justify="left").pack(pady=8)
-        self._btn(win, "🔄 刷新", self.open_status, fill_x=False)
+        self._btn(win, "🔄 刷新", self.open_status, fill_x=False,
+                  tooltip="重新打开状态页，刷新五维/技能/背包数值")
+
+    def _subwindow_notice(self, win):
+        """子窗口顶部承接最近一次点击反馈（买成功/金币不够等），
+        不用回面板或盯气泡才知道结果。v8.7.6：标签登记在案，
+        与面板提示行同步更新/自动消失（到期撤掉，不常驻）。"""
+        text, kind, _action = getattr(self, "dashboard_notice",
+                                      ("", "info", None))
+        if not text or kind == "info":
+            return
+        lab = tk.Label(win, text=text,
+                       bg=THEME["accent_dark"] if kind == "warn"
+                       else THEME["chip_bg"],
+                       fg=THEME["accent_fg"] if kind == "warn"
+                       else THEME["chip_fg"],
+                       font=(THEME["font"], 10, "bold"), wraplength=500,
+                       justify="center", padx=10, pady=6)
+        lab.pack(fill="x", padx=16, pady=(8, 0))
+        labels = getattr(self, "_subwindow_notice_labels", None)
+        if labels is None:
+            labels = self._subwindow_notice_labels = []
+        labels.append(lab)
 
     def open_shop(self):
-        win = self._window("小叽商店", 560, 560)
+        win = self._window("小叽商店", 560, 640)
+        self._subwindow_notice(win)
         tk.Label(win, text=f"🪙 金币 {self.save.get('coins',0)}",
                  bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 14, "bold")).pack(pady=8)
         tk.Label(win, text="—— 食物（买进背包，右键喂食）——", bg=THEME["bg"],
@@ -2447,24 +3470,28 @@ class Pet:
             label = f"{item[0]} 🪙{item[1]} 饱腹+{item[2]}" + \
                     (f"（{STAGES[item[8]][1]}阶段解锁）" if locked else
                      f" 背包×{self.save.get('inventory',{}).get(key,0)}")
-            self._btn(win, label, lambda k=key: (self.buy_item("food", k), self.open_shop()))
+            self._btn(win, label, lambda k=key: (self.buy_item("food", k), self.open_shop()),
+                      tooltip=shop_tooltip("food", key, self._tooltip_ctx()))
         tk.Label(win, text="—— 玩具（买一次，永久玩）——", bg=THEME["bg"],
                  fg=THEME["ink"], font=("Microsoft YaHei", 11, "bold")).pack(pady=(8, 0))
         for key, item in TOY_ITEMS.items():
             owned = key in self.save.get("toys_owned", [])
             label = f"{item[0]} " + ("✓ 已拥有" if owned else f"🪙{item[1]}")
-            self._btn(win, label, lambda k=key: (self.buy_item("toy", k), self.open_shop()))
+            self._btn(win, label, lambda k=key: (self.buy_item("toy", k), self.open_shop()),
+                      tooltip=shop_tooltip("toy", key, self._tooltip_ctx()))
 
     def open_quests(self):
         self.ensure_day()
         win = self._window("每日任务", 560, 420)
+        self._subwindow_notice(win)
         tk.Label(win, text="🌸 今日任务（打开菜单才看得到，不催你）",
                  bg=THEME["bg"], fg=THEME["title"], font=("Microsoft YaHei", 13, "bold")).pack(pady=8)
         for q in self.save.get("quests", []):
             qid, name, metric, target, coins, xp = QUEST_BY_ID[q["id"]]
             prog = min(target, self.save["day"].get(metric, 0))
             label = f"{'✓' if q.get('claimed') else '○'} {name}（{prog}/{target}）🪙{coins} XP{xp}"
-            self._btn(win, label, lambda q=q: (self.claim_quest(q, self.save["day"]), self.open_quests()))
+            self._btn(win, label, lambda q=q: (self.claim_quest(q, self.save["day"]), self.open_quests()),
+                      tooltip=f"「{name}」进度{prog}/{target}，完成点这里领🪙{coins}和经验{xp}")
         wq = self.save.get("weekly_quest") or {}
         if wq.get("id"):
             qid, name, metric, target, coins, xp = QUEST_BY_ID[wq["id"]]
@@ -2472,11 +3499,12 @@ class Pet:
             tk.Label(win, text="🌟 本周任务", bg=THEME["bg"], fg=THEME["title"],
                      font=("Microsoft YaHei", 12, "bold")).pack(pady=(10, 2))
             label = f"{'✓' if wq.get('claimed') else '○'} {name}（{prog}/{target}）🪙{coins} XP{xp}"
-            self._btn(win, label, lambda: (self.claim_quest(wq, self.save["week"]), self.open_quests()))
+            self._btn(win, label, lambda: (self.claim_quest(wq, self.save["week"]), self.open_quests()),
+                      tooltip=f"本周任务「{name}」进度{prog}/{target}，完成点这里领🪙{coins}和经验{xp}")
 
     def open_diary(self):
-        win = self._window("小叽的日记", 560, 520)
-        text = tk.Text(win, bg="#fffdf5", fg="#6b4a3a", font=("Microsoft YaHei", 11),
+        win = self._window("小叽的日记", 560, 520, scroll=False)
+        text = tk.Text(win, bg=THEME["text_bg"], fg=THEME["text_fg"], font=("Microsoft YaHei", 11),
                        wrap="word", padx=12, pady=10)
         text.pack(fill="both", expand=True)
         entries = self.save.get("diary", [])
@@ -2500,10 +3528,10 @@ class Pet:
 
 
     def open_achievements(self):
-        win = self._window("成就", 560, 580)
+        win = self._window("成就", 560, 580, scroll=False)
         got = self.save.get("achievements", [])
         self._header(win, f"🏆 成就 {len(got)}/{len(ACHIEVEMENTS)}")
-        text = tk.Text(win, bg="#fffdf5", fg="#6b4a5a", font=(THEME["font"], 10),
+        text = tk.Text(win, bg=THEME["text_bg"], fg=THEME["text_fg"], font=(THEME["font"], 10),
                        wrap="word", padx=12, pady=10, relief="flat")
         text.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         lines = [("🏆 " if aid in got else "🔒 ") + f"{name}：{desc}"
@@ -2517,30 +3545,112 @@ class Pet:
                         highlightbackground=THEME["border"], highlightthickness=1)
 
     def _dash_btn(self, parent, text, action, accent=False, font_size=10,
-                  wrap=0):
+                  wrap=0, dim=False):
         # 长标签（如装扮解锁条件）自动小一号字，再靠 wraplength 换行兜底
         if len(text) > 16:
             font_size = min(font_size, 9)
-        bg = THEME["accent"] if accent else THEME["btn"]
-        hover = THEME["accent_dark"] if accent else THEME["btn_hover"]
         b = tk.Button(parent, text=text, relief="flat", bd=0, cursor="hand2",
-                      bg=bg, fg="#ffffff" if accent else THEME["ink"],
-                      activebackground=hover,
-                      activeforeground="#ffffff" if accent else THEME["title"],
+                      highlightthickness=1,
                       font=(THEME["font"], font_size, "bold" if accent else "normal"),
-                      pady=6, padx=6, wraplength=wrap,
+                      pady=7, padx=6, wraplength=wrap,
                       command=lambda a=action: self._dashboard_dispatch(a))
-        b.bind("<Enter>", lambda e: b.configure(bg=hover))
-        b.bind("<Leave>", lambda e: b.configure(bg=bg))
+        self._style_button(b, accent=accent, dim=dim)
+        self._attach_tooltip(b, action_tooltip(action, self._tooltip_ctx()))
         return b
 
-    def _dash_section(self, parent, text):
-        tk.Label(parent, text=text, bg=THEME["bg"], fg=THEME["accent_dark"],
+    def _dash_section(self, parent, text, color=None):
+        # 分组标题：左侧色条+深色标题，颜色与对应状态条一致
+        row = tk.Frame(parent, bg=THEME["section_bg"])
+        row.pack(fill="x", padx=2, pady=(10, 3))
+        if color:
+            tk.Label(row, text=" ", bg=color, width=1).pack(side="left",
+                                                            fill="y")
+        tk.Label(row, text=text, bg=THEME["section_bg"],
+                 fg=color or THEME["accent_dark"],
                  font=(THEME["font"], 11, "bold"), anchor="w").pack(
-                     fill="x", padx=2, pady=(8, 3))
+                     side="left", padx=(6, 0))
+
+    # ---- v8.7.2 悬停说明（tooltip）----
+    def _tooltip_ctx(self):
+        return {"sleeping": getattr(self, "sleeping", False),
+                "inventory": self.save.get("inventory", {}),
+                "toys_owned": self.save.get("toys_owned", []),
+                "unlocked_acc": self.save.get("unlocked_acc", ["bow"]),
+                "affection": self.save.get("affection", 0),
+                "accessory": getattr(self, "accessory", None)}
+
+    def _attach_tooltip(self, widget, text):
+        """鼠标停住约 0.5 秒显示说明；移开/点击/滚动立刻消失。"""
+        if not text:
+            return
+        widget.bind("<Enter>",
+                    lambda e, w=widget, t=text: self._tooltip_enter(w, t),
+                    add="+")
+        widget.bind("<Leave>", lambda e: self._hide_tooltip(), add="+")
+        widget.bind("<ButtonPress-1>", lambda e: self._hide_tooltip(),
+                    add="+")
+
+    def _tooltip_enter(self, widget, text):
+        self._hide_tooltip()
+        self._tooltip_target = widget
+        try:
+            self._tooltip_after = self.root.after(
+                500, lambda: self._show_tooltip(widget, text))
+        except Exception:
+            pass
+
+    def _show_tooltip(self, widget, text):
+        self._tooltip_after = None
+        try:
+            if not widget.winfo_exists():
+                return
+            px, py = widget.winfo_pointerxy()
+            under = widget.winfo_containing(px, py)
+            if under is None or not str(under).startswith(str(widget)):
+                return   # 鼠标已经移开，不闪现
+            tip = tk.Toplevel(self.root)
+            tip.overrideredirect(True)
+            tip.attributes("-topmost", True)
+            frame = tk.Frame(tip, bg=THEME["tooltip_bg"],
+                             highlightbackground=THEME["tooltip_border"],
+                             highlightthickness=1)
+            frame.pack()
+            tk.Label(frame, text=text, bg=THEME["tooltip_bg"],
+                     fg=THEME["tooltip_fg"],
+                     font=(THEME["font"], 9), wraplength=280,
+                     justify="left", padx=8, pady=5).pack()
+            tip.update_idletasks()
+            tw, th = tip.winfo_reqwidth(), tip.winfo_reqheight()
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            x = max(8, min(widget.winfo_rootx(), max(8, sw - tw - 8)))
+            y = widget.winfo_rooty() + widget.winfo_height() + 6
+            if y + th > sh - 8:      # 下方放不下就显示在按钮上方
+                y = widget.winfo_rooty() - th - 6
+            y = max(8, y)
+            tip.geometry(f"+{int(x)}+{int(y)}")
+            self._tooltip = tip
+        except Exception:
+            self._tooltip = None
+
+    def _hide_tooltip(self):
+        if getattr(self, "_tooltip_after", None) is not None:
+            try:
+                self.root.after_cancel(self._tooltip_after)
+            except Exception:
+                pass
+            self._tooltip_after = None
+        if getattr(self, "_tooltip", None) is not None:
+            try:
+                self._tooltip.destroy()
+            except Exception:
+                pass
+            self._tooltip = None
+        self._tooltip_target = None
 
     def _dash_grid(self, parent, items, cols):
-        """items: [(label, action)] 或 [(label, action, accent)]，网格大按钮。"""
+        """items: [(label, action)] / [(label, action, accent)] /
+        [(label, action, accent, dim)]，网格大按钮。dim 灰显但可点。"""
         grid = tk.Frame(parent, bg=THEME["bg"])
         grid.pack(fill="x")
         for c in range(cols):
@@ -2548,9 +3658,11 @@ class Pet:
         for i, item in enumerate(items):
             label, action = item[0], item[1]
             accent = item[2] if len(item) > 2 else False
+            dim = item[3] if len(item) > 3 else False
             wrap = max(90, getattr(self, "dashboard_w", 700) // cols - 36)
             b = self._dash_btn(grid, label, action, accent=accent,
-                               font_size=9 if cols >= 3 else 10, wrap=wrap)
+                               font_size=9 if cols >= 3 else 10, wrap=wrap,
+                               dim=dim)
             b.grid(row=i // cols, column=i % cols, sticky="ew", padx=3, pady=3)
         return grid
 
@@ -2564,11 +3676,22 @@ class Pet:
             rounded_rect(canvas, 0, 1, max(14, fw), 15, 7, fill=color, outline="")
 
     def open_dashboard(self):
-        """托盘左键 / 右键菜单「打开面板」：单例，右下角弹出。"""
+        """托盘左键 / 右键菜单「打开面板」：单例，每次打开都在屏幕
+        正中央（用户明确要求；拖动后停留原地，关掉重开或再点托盘
+        图标会重新居中）。"""
         if self.dashboard is not None:
             try:
                 if self.dashboard.winfo_exists():
+                    self._hide_tooltip()
                     self.dashboard.deiconify()
+                    self.dashboard.update_idletasks()
+                    dw = self.dashboard.winfo_width()
+                    dh = self.dashboard.winfo_height()
+                    if dw > 50 and dh > 50:
+                        cx, cy = centered_position(
+                            dw, dh, self.root.winfo_screenwidth(),
+                            self.root.winfo_screenheight())
+                        self.dashboard.geometry(f"{dw}x{dh}+{cx}+{cy}")
                     self.dashboard.attributes("-topmost", self.topmost)
                     self.dashboard.lift()
                     self.dashboard.focus_force()
@@ -2583,9 +3706,8 @@ class Pet:
         # 宽度 700：装扮等长标签（眼镜（好朋友或⭐10））不再被截断；小屏幕夹取
         W = max(420, min(700, sw - 40))
         self.dashboard_w = W
-        H = max(480, min(780, sh - 80))
-        x = max(0, sw - W - 16)
-        y = max(0, sh - H - 56)          # 任务栏上方
+        H = max(480, min(920, sh - 80))   # 高屏多显示，居中且不超工作区
+        x, y = centered_position(W, H, sw, sh)   # 屏幕正中央
         win = tk.Toplevel(self.root)
         win.title("小叽面板")
         win.geometry(f"{W}x{H}+{x}+{y}")
@@ -2628,8 +3750,8 @@ class Pet:
         refs["xp_text"] = tk.Label(xp_row, text="", bg=THEME["card"],
                                    fg=THEME["ink"], font=(THEME["font"], 9))
         refs["xp_text"].pack(side="left", padx=6)
-        refs["chips"] = tk.Label(info, text="", bg=THEME["track"],
-                                 fg=THEME["accent_dark"], anchor="w", padx=8, pady=3,
+        refs["chips"] = tk.Label(info, text="", bg=THEME["chip_bg"],
+                                 fg=THEME["chip_fg"], anchor="w", padx=8, pady=3,
                                  font=(THEME["font"], 10, "bold"))
         refs["chips"].pack(fill="x", pady=(6, 0))
 
@@ -2637,11 +3759,7 @@ class Pet:
         stats = self._dash_card(win)
         stats.pack(fill="x", padx=12, pady=(0, 8))
         refs["stat_rows"] = []
-        for key, label, color in (("hunger", "🍰 饱腹", "#ffa94d"),
-                                  ("energy", "⚡ 精力", "#ffd43b"),
-                                  ("cleanliness", "🫧 清洁", "#74c0fc"),
-                                  ("mood", "💗 心情", "#ff7aa2"),
-                                  ("health", "🌿 健康", "#69db7c")):
+        for key, label, color, _dark in STAT_DEFS:
             row = tk.Frame(stats, bg=THEME["card"])
             row.pack(fill="x", padx=12, pady=1)
             tk.Label(row, text=label, bg=THEME["card"], fg=THEME["ink"],
@@ -2664,7 +3782,26 @@ class Pet:
                           font=(THEME["font"], 11, "bold"), pady=7,
                           command=lambda k=key: self._switch_dashboard_tab(k))
             b.pack(side="left", expand=True, fill="x", padx=3)
+            self._attach_tooltip(b, {
+                "care": "养成：按饱腹/精力/清洁/心情/健康分类的照顾按钮，悬停看效果",
+                "play": "一起玩：猜拳/扔球/躲猫猫/接爱心/跳舞派对/运势",
+                "collect": "收集：商店/任务/日记/成就/图鉴/装扮",
+                "settings": "设置：开关/大小/番茄钟/回锚点/退出",
+            }.get(key, ""))
             refs["tab_btns"][key] = b
+        # ---- v8.7.4 提示行：每一次点击的结果都写在这里（成功数值/
+        # 拦截原因），就在眼前，不再只靠屏幕角落的桌宠气泡；提示带
+        # action 时（如背包×0）点提示行直达商店 ----
+        refs["notice"] = tk.Button(
+            win, relief="flat", bd=0, highlightthickness=1,
+            font=(THEME["font"], 10, "bold"), pady=6, padx=10,
+            wraplength=W - 70, justify="center",
+            command=self._notice_click)
+        refs["notice"].pack(fill="x", padx=12, pady=(6, 0))
+        # v8.7.6：悬停提示行暂停自动消失，移开继续计时
+        refs["notice"].bind("<Enter>", self._notice_hover_enter)
+        refs["notice"].bind("<Leave>", self._notice_hover_leave)
+        self._paint_dashboard_notice()
         # ---- 页签内容区：canvas + 滚动条，内容再高也滚得到（高 DPI 防截断）----
         outer = tk.Frame(win, bg=THEME["bg"])
         outer.pack(fill="both", expand=True, padx=12, pady=(4, 12))
@@ -2672,8 +3809,8 @@ class Pet:
         scrollbar = tk.Scrollbar(
             outer, orient="vertical", command=canvas.yview, width=10,
             bd=0, relief="flat", highlightthickness=0,
-            bg=THEME["btn"], troughcolor=THEME["bg"],
-            activebackground=THEME["btn_hover"])
+            bg=THEME["scroll_bg"], troughcolor=THEME["scroll_trough"],
+            activebackground=THEME["scroll_active"])
         canvas.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
@@ -2686,41 +3823,18 @@ class Pet:
         refs["content"] = inner
         refs["content_canvas"] = canvas
         refs["content_scrollbar"] = scrollbar
-        # 滚轮在面板任意位置都能滚页签区（关面板时解绑）
-        win.bind_all("<MouseWheel>", self._dashboard_wheel)
-        win.bind_all("<Button-4>", self._dashboard_wheel)
-        win.bind_all("<Button-5>", self._dashboard_wheel)
+        # 滚轮走全局路由 _global_wheel（悬停按钮上也能滚页签区）
 
         self._build_dashboard_tab()
         self._refresh_dashboard()
         self.dashboard_after = win.after(1000, self._dashboard_tick)
 
-    def _dashboard_wheel(self, event):
-        """面板打开期间滚轮滚动页签区；只响应面板窗口内的滚轮。"""
-        win = self.dashboard
-        canvas = self.dashboard_refs.get("content_canvas")
-        if win is None or canvas is None:
-            return
-        try:
-            if not str(event.widget).startswith(str(win)):
-                return
-            if getattr(event, "num", None) == 4:
-                delta = -1
-            elif getattr(event, "num", None) == 5:
-                delta = 1
-            else:
-                delta = -1 if event.delta > 0 else 1
-            canvas.yview_scroll(delta * 3, "units")
-        except Exception:
-            pass
-
     def _close_dashboard(self):
-        if self.dashboard is not None:
-            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-                try:
-                    self.dashboard.unbind_all(seq)
-                except Exception:
-                    pass
+        self._hide_tooltip()
+        # 面板关掉时鼠标不可能还悬停在提示行上：若正暂停着，
+        # 恢复计时，免得提示永远不消失（v8.7.6）
+        if getattr(self, "_notice_hover", False):
+            self._notice_hover_leave()
         if self.dashboard_after is not None and self.dashboard is not None:
             try:
                 self.dashboard.after_cancel(self.dashboard_after)
@@ -2753,6 +3867,7 @@ class Pet:
         self._refresh_dashboard()
 
     def _build_dashboard_tab(self, reset_scroll=False):
+        self._hide_tooltip()   # 按钮要重建，旧说明先收掉防残留
         refs = self.dashboard_refs
         content = refs.get("content")
         if content is None:
@@ -2768,38 +3883,95 @@ class Pet:
             child.destroy()
         for key, b in refs.get("tab_btns", {}).items():
             active = key == self.dashboard_tab
-            b.configure(bg=THEME["accent"] if active else THEME["btn"],
-                        fg="#ffffff" if active else THEME["ink"],
+            b.configure(bg=THEME["tab_active_bg"] if active else THEME["tab_bg"],
+                        fg=THEME["tab_active_fg"] if active else THEME["tab_fg"],
                         activebackground=THEME["accent_dark"] if active
-                        else THEME["btn_hover"])
+                        else THEME["btn_hover"],
+                        activeforeground=THEME["tab_active_fg"] if active
+                        else THEME["btn_hover_fg"],
+                        highlightthickness=1,
+                        highlightbackground=THEME["btn_border"],
+                        highlightcolor=THEME["btn_border"])
         tab = self.dashboard_tab
         s = self.save
         if tab == "care":
-            self._dash_section(content, "🍽️ 喂食（商店食物显示背包数量）")
+            # v8.7.2：按五维状态分类（标题色与状态条一致），按钮上
+            # 直接写主效果，悬停约 0.5 秒看全部数值
+            tk.Label(content, bg=THEME["bg"], fg=THEME["ink"],
+                     font=(THEME["font"], 9), wraplength=self.dashboard_w - 60,
+                     justify="left",
+                     text="按状态分类好啦；鼠标停在按钮上不动约0.5秒，"
+                          "能看到具体加多少、花多少。").pack(
+                              fill="x", padx=2, pady=(4, 0))
             inv = s.get("inventory", {})
-            self._dash_grid(content, [
-                (item[0] + (" 免费" if item[1] == 0 else f" ×{inv.get(k, 0)}"),
-                 f"feed:{k}") for k, item in FOOD_ITEMS.items()], 3)
-            self._dash_section(content, "🌱 照顾")
-            self._dash_grid(content, [
-                ("🫧 洗澡", "bath"),
-                ("💤 叫醒她" if self.sleeping else "💤 让她睡觉", "sleep"),
-                ("📖 学习 10 分钟", "study"),
-                ("🚶 散步一圈", "walk")], 4)
-            self._dash_section(content, "🧸 玩具")
             owned = s.get("toys_owned", [])
-            self._dash_grid(content, [
-                (item[0] if k in owned else f"🔒 {item[0]}", f"toy:{k}")
-                for k, item in TOY_ITEMS.items()], 3)
+            dim_ctx = {"hunger": self.hunger,
+                       "cleanliness": self.cleanliness,
+                       "inventory": inv, "toys_owned": owned,
+                       "studying": bool(self.study_end),
+                       "walking": bool(self.walk_tour or self.fetch
+                                       or self.hide)}
+            labels = {
+                "sleep": ("💤 叫醒她" if self.sleeping
+                          else "💤 让她睡觉（精力+30/小时）"),
+                "bath": "🫧 洗澡（清洁回满）",
+                "walk": "🚶 散步一圈（心情+14，散完回锚点）",
+                "study": "📖 学习 10 分钟（学识+30，精力-10）",
+            }
+            for key, title, actions in care_groups():
+                color = THEME["stat_title"].get(
+                    key, STAT_TITLE_COLOR.get(key))
+                self._dash_section(content, title, color=color)
+                if key == "health":
+                    tk.Label(content, bg=THEME["bg"], fg=THEME["ink"],
+                             font=(THEME["font"], 9),
+                             wraplength=self.dashboard_w - 60,
+                             justify="left",
+                             text="健康没有专属按钮：由饱腹30%+精力30%+"
+                                  "清洁20%+心情20%派生（保底30），把上面"
+                                  "四项照顾好，健康自然高。").pack(
+                                      fill="x", padx=8, pady=(0, 2))
+                    continue
+                items = []
+                for action in actions:
+                    dim = care_dim(action, dim_ctx)
+                    if action.startswith("feed:"):
+                        k = action[5:]
+                        item = FOOD_ITEMS[k]
+                        if self.hunger >= 100:
+                            suffix = " 饱腹已满"
+                        elif item[1] == 0:
+                            suffix = " 免费·点我喂"
+                        elif inv.get(k, 0) <= 0:
+                            suffix = " ×0·去商店买"
+                        else:
+                            suffix = f" ×{inv.get(k, 0)}·点我喂"
+                        items.append((item[0] + f" 饱腹+{item[2]}" + suffix,
+                                      action, False, dim))
+                    elif action.startswith("toy:"):
+                        k = action[4:]
+                        item = TOY_ITEMS[k]
+                        items.append((
+                            (item[0] if k in owned else f"🔒 {item[0]}") +
+                            f" 心情+{item[2] + 2}", action, False, dim))
+                    else:
+                        items.append((labels[action], action, False, dim))
+                cols = 3 if key in ("hunger", "mood") and len(items) > 1 else 1
+                if key == "mood":
+                    self._dash_grid(content, items[:1], 1)
+                    self._dash_grid(content, items[1:], 3)
+                else:
+                    self._dash_grid(content, items, cols)
         elif tab == "play":
             self._dash_section(content, "✊✌️🖐️ 猜拳")
             self._dash_grid(content, [
                 (f"{RPS[k][1]} 出{RPS[k][0]}", f"rps:{k}")
                 for k in ("rock", "scissors", "paper")], 3)
             self._dash_section(content, "🎮 一起玩")
+            busy = bool(self.walk_tour or self.fetch or self.hide)
             self._dash_grid(content, [
-                ("🎾 扔球（她去捡）", "fetch"),
-                ("🙈 躲猫猫", "hide"),
+                ("🎾 扔球（她去捡）", "fetch", False, busy),
+                ("🙈 躲猫猫", "hide", False, busy),
                 ("💗 接爱心小游戏", "heart_game"),
                 ("💃 跳舞派对", "party"),
                 ("🔮 今日运势", "fortune"),
@@ -2824,7 +3996,9 @@ class Pet:
                     label = ("✓ " if self.accessory == k else "") + name
                 else:
                     label = f"🔒 {name}（{LEVELS[need_lv][1]}或⭐{cost}）"
-                items.append((label, f"acc:{k}"))
+                locked = not (k in unlocked
+                              or level_index(s["affection"]) >= need_lv)
+                items.append((label, f"acc:{k}", False, locked))
             self._dash_grid(content, items, 2)
             got = len(s.get("achievements", []))
             tk.Label(content, bg=THEME["bg"], fg=THEME["ink"],
@@ -2847,6 +4021,30 @@ class Pet:
                  "toggle_entrance"),
                 (("✓ " if self.low_stat_reminders else "") + "状态低时提醒我",
                  "toggle_low_reminders")], 2)
+            self._dash_section(content, "🎨 面板皮肤（点选立即换）")
+            skin_grid = tk.Frame(content, bg=THEME["bg"])
+            skin_grid.pack(fill="x")
+            for c in range(3):
+                skin_grid.columnconfigure(c, weight=1, uniform="skin")
+            for i, key in enumerate(THEME_ORDER):
+                th = THEMES[key]
+                cur = key == getattr(self, "skin", DEFAULT_SKIN)
+                b = tk.Button(
+                    skin_grid, relief="flat", bd=0, cursor="hand2",
+                    highlightthickness=2 if cur else 1,
+                    highlightbackground=th["accent"],
+                    highlightcolor=th["accent"],
+                    bg=th["btn"], fg=th["btn_fg"],
+                    activebackground=th["btn_hover"],
+                    activeforeground=th["btn_hover_fg"],
+                    font=(THEME["font"], 10, "bold" if cur else "normal"),
+                    pady=8, padx=4,
+                    text=("✓ " if cur else "● ") + THEME_NAMES[key],
+                    command=lambda k=key: self._dashboard_dispatch(
+                        f"skin:{k}"))
+                b.grid(row=i // 3, column=i % 3, sticky="ew", padx=3, pady=3)
+                self._attach_tooltip(
+                    b, action_tooltip(f"skin:{key}", self._tooltip_ctx()))
             self._dash_section(content, f"📏 大小（当前 {self.height}）")
             self._dash_grid(content, [("➖ 变小", "size_down"),
                                       ("➕ 变大", "size_up")], 2)
@@ -2859,8 +4057,9 @@ class Pet:
                 pomo_items.append((f"取消（剩 {left // 60}:{left % 60:02d}）",
                                    "pomo_cancel"))
             self._dash_grid(content, pomo_items, 2)
-            self._dash_section(content, "🏠 其他")
-            self._dash_grid(content, [("回到右下角", "home"),
+            self._dash_section(content, "🏠 位置")
+            self._dash_grid(content, [("🏠 回到她的位置（锚点）", "home"),
+                                      ("↩️ 重置到右下角", "home_reset"),
                                       ("托盘状态", "tray_status")], 2)
             quit_btn = self._dash_btn(content, "💤 让小叽回去睡觉（退出）",
                                       "quit", accent=True)
@@ -2908,11 +4107,59 @@ class Pet:
         if rebuild:
             self._build_dashboard_tab()
 
+    def set_skin(self, key):
+        """v8.7.3 换皮肤：立即生效不用重启。THEME 原地切换后重建
+        面板（保持当前页签）、关掉已打开的子窗口（下次打开就是新
+        皮肤）、气泡按新皮肤重绘；选择持久化到存档。"""
+        self.skin = apply_skin(key)
+        self.persist()
+        self._hide_tooltip()
+        for title, win in list(self.windows.items()):
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        self.windows = {}
+        self._scroll_windows = {}
+        if self.dashboard is not None:
+            tab = self.dashboard_tab
+            self._close_dashboard()
+            self.dashboard_tab = tab
+            self.open_dashboard()
+        if getattr(self, "bubble_shown", False) and \
+                getattr(self, "_bubble_text", ""):
+            try:
+                self._draw_bubble(self._bubble_text)
+                self._place_window()
+            except Exception:
+                pass
+        self._notify(f"🎨 换上{THEME_NAMES[self.skin]}皮肤啦，已保存",
+                     bubble_text=f"换上{THEME_NAMES[self.skin]}皮肤啦",
+                     sec=3)
+
     def _dashboard_dispatch(self, action):
+        """面板按钮统一入口（v8.7.5 异常兜底）：任何按钮抛异常
+        都在提示行写出来，绝不静默消失。"""
+        try:
+            return self._dashboard_dispatch_inner(action)
+        except Exception as exc:
+            self._report_click_error(f"dashboard:{action}", exc)
+            try:
+                self._refresh_dashboard(rebuild=True)
+            except Exception:
+                pass
+            return False
+
+    def _dashboard_dispatch_inner(self, action):
         """面板按钮统一入口；每个 dashboard_actions() 都有处理。"""
+        self._hide_tooltip()
         if self.exiting and action != "quit":
+            self._notify("她正在挥手告别啦，马上就走", kind="warn")
             return True
-        if action.startswith("feed:"):
+        if action.startswith("skin:"):
+            self.set_skin(action[5:])
+            return True   # set_skin 已重建面板，不要再 refresh 旧面板
+        elif action.startswith("feed:"):
             self.feed(action[5:])
         elif action.startswith("toy:"):
             self.use_toy(action[4:])
@@ -2944,12 +4191,14 @@ class Pet:
                 "size_down": lambda: self.resize(self.height - 20),
                 "size_up": lambda: self.resize(self.height + 20),
                 "pomo_cancel": self.cancel_pomodoro,
-                "home": self.home,
+                "home": self.home, "home_reset": self.home_reset,
                 "tray_status": lambda: self.say(self.tray.status),
                 "quit": self.quit,
             }
             fn = table.get(action)
             if fn is None:
+                self._notify(f"这个按钮（{action}）还没接好，告诉我一声",
+                             kind="warn")
                 return False
             fn()
         if action != "quit":
@@ -3051,11 +4300,19 @@ class Pet:
                       command=self.toggle_entrance)
         m.add_command(label=("✓ " if self.low_stat_reminders else "") + "状态低时提醒我",
                       command=self.toggle_low_reminders)
+        skin_menu = tk.Menu(m, tearoff=0)
+        for key in THEME_ORDER:
+            skin_menu.add_command(
+                label=("✓ " if getattr(self, "skin", DEFAULT_SKIN) == key
+                       else "") + THEME_NAMES[key],
+                command=lambda k=key: self.set_skin(k))
+        m.add_cascade(label="🎨 面板皮肤", menu=skin_menu)
         size = tk.Menu(m, tearoff=0)
         for label, h in [("小", 130), ("中", 190), ("大", 260), ("特大", 340)]:
             size.add_command(label=label, command=lambda h=h: self.resize(h))
         m.add_cascade(label="大小", menu=size)
-        m.add_command(label="回到右下角", command=self.home)
+        m.add_command(label="🏠 回到她的位置（锚点）", command=self.home)
+        m.add_command(label="↩️ 重置到右下角", command=self.home_reset)
         m.add_separator()
         m.add_command(label="托盘状态", command=lambda: self.say(self.tray.status))
         m.add_command(label="让小叽回去睡觉（退出）", command=self.quit)
@@ -3088,8 +4345,17 @@ class Pet:
             self.root.withdraw()
 
     def _tray_dispatch(self, action):
+        try:
+            return self._tray_dispatch_inner(action)
+        except Exception as exc:
+            return self._report_click_error(f"tray:{action}", exc)
+
+    def _tray_dispatch_inner(self, action):
         if self.exiting and action != "quit":
             return True   # 退场中只接受再点一次退出（立即退出），其它忽略
+        if action.startswith("skin:"):
+            self.set_skin(action[5:])
+            return True
         table = {
             "open_dashboard": self.open_dashboard,
             "toggle_visible": self.toggle_visible,
@@ -3180,8 +4446,12 @@ class Pet:
             else now + random.uniform(10, 18)
         if act == "wander" and not self.sit_window:
             sw = self.root.winfo_screenwidth()
-            self.wander = (max(0, min(sw - self.w, self.x + random.randint(-420, 420))),
-                           self.floor)
+            hx, hy = self._anchor()
+            # 闲逛是“出去溜达一圈再回锚点”，不是越走越远
+            self.wander = {"tx": max(0, min(sw - self.w,
+                                            hx + random.randint(-420, 420))),
+                           "ty": self.floor, "phase": "out",
+                           "pause_until": 0, "arrive_state": "idle"}
         else:
             dur = {"read": 8, "eat": 5, "sit": 6, "dance": 4, "think": 6,
                    "tea": 5, "lie": 7, "sleep": 7}.get(act, 2.4)
@@ -3280,7 +4550,10 @@ class Pet:
         cx, cy = self.x + self.w / 2, self.y + self.h / 3
         dx, dy = mx - cx, my - cy
         dist = max(1.0, math.hypot(dx, dy))
-        if not self.entrance and not self.exiting:   # 入场/退场朝向由动画定
+        walking_activity = bool(self.walk_tour or self.fetch or self.wander
+                                or (self.follow and dist > 150))
+        if not self.entrance and not self.exiting and not walking_activity:
+            # 入场/退场/走动中朝向由移动方向定，不被鼠标朝向抢
             if dx > 30 and self.facing < 0:
                 self.facing = 1
             elif dx < -30 and self.facing > 0:
@@ -3327,11 +4600,15 @@ class Pet:
         if self.hide and not animating:
             if now >= self.hide["end"]:
                 self.hide = None
-                sw = self.root.winfo_screenwidth()
-                self.x = max(10, min(sw - self.w - 10, self.x))
-                self.y = self.floor
-                self.set_state("wave", 2.2)
-                self.say("嘿嘿，你没找到我~", 4)
+                self.x, self.y = clamp_anchor(self.x, self.y, self.w,
+                                              self.h, self._screen_bounds())
+                self._last_xy = (self.x, self.y)
+                hx, hy = self._anchor()
+                self.wander = {"tx": hx, "ty": hy, "phase": "return",
+                               "pause_until": 0, "arrive_state": "wave"}
+                self.state = "walk1"
+                self.state_until = 0
+                self.say("嘿嘿，你没找到我~我走回去啦", 4)
             elif now >= self.hide["next_hint"]:
                 self.hide["next_hint"] = now + 6
                 d = math.hypot(mx - (self.x + self.w / 2), my - (self.y + self.h / 2))
@@ -3369,6 +4646,11 @@ class Pet:
                 step_y = max(-28.0 * f, min(28.0 * f, (ty - self.y) * min(1.0, 0.22 * f)))
                 self.x = max(0, min(self.x + step_x, max(0, sw - self.w)))
                 self.y = max(0, min(self.y + step_y, max(0, sh - self.h)))
+                # 坐稳后座位即锚点（只改内存，自动存档/退出时落盘，
+                # 窗口被拖着走时不会每帧写文件）
+                if math.hypot(tx - self.x, ty - self.y) < 6 and \
+                        math.hypot(self.home_x - tx, self.home_y - ty) > 12:
+                    self._set_anchor(tx, ty, persist=False)
 
         if self.falling and not animating:
             self.vy += 1.6 * f
@@ -3376,6 +4658,7 @@ class Pet:
             if self.y >= self.floor:
                 self.y = self.floor
                 self.falling = False
+                self._set_anchor(self.x, self.floor, persist=False)
                 self.set_state("sit", 1.2)
                 self.say("哎哟！")
         elif self.state_until and now > self.state_until and not animating:
@@ -3404,8 +4687,46 @@ class Pet:
             if now >= g["end"]:
                 self.end_game()
 
+        # 闲逛/走回锚点：独立于待机状态推进（旧版在 idle 分支里，
+        # 一设 walk 姿势就不再 idle，闲逛只走一步就卡住）
+        if self.wander and not animating and not self.drag and not self.game \
+                and not self.fetch and not self.hide and not self.party_end \
+                and not self.sleeping and not self.study_end \
+                and not (self.pomodoro_end and self.pomodoro_kind == "focus"):
+            wd = self.wander
+            if isinstance(wd, tuple):      # 兼容旧格式（不应出现）
+                wd = self.wander = {"tx": wd[0], "ty": wd[1], "phase": "out",
+                                    "pause_until": 0, "arrive_state": "idle"}
+            if now < wd.get("pause_until", 0):
+                if self.state in WALK_POSES:
+                    self.set_state("sit", 0.4)
+            else:
+                ddx, ddy = wd["tx"] - self.x, wd["ty"] - self.y
+                dd = math.hypot(ddx, ddy)
+                if dd < 6:
+                    if wd["phase"] == "out":
+                        # 溜达到地方，坐一会儿再回锚点
+                        hx, hy = self._anchor()
+                        wd.update(tx=hx, ty=hy, phase="return",
+                                  pause_until=now + random.uniform(1.0, 2.0))
+                        self.set_state("sit", 1.6)
+                    else:
+                        arrive = wd.get("arrive_state", "idle")
+                        self.wander = None
+                        self.x, self.y = self._anchor()
+                        self.next_action = now + random.uniform(7, 14)
+                        self.set_state(arrive, 1.8 if arrive != "idle" else 0)
+                else:
+                    if abs(ddx) > 2:
+                        self.facing = 1 if ddx > 0 else -1
+                    step = 1.8 * f
+                    self.x += ddx / dd * step
+                    self.y += ddy / dd * step * 0.7
+                    self.state = "walk1"
+                    self.state_until = 0
+
         idle_like = self.state in ("idle", "swayl", "swayr")
-        if idle_like and not animating and not self.drag and not self.game and not self.fetch and not self.hide and not self.party_end:
+        if idle_like and not animating and not self.drag and not self.game and not self.fetch and not self.hide and not self.party_end and not self.wander:
             if self.sleeping:
                 self.state = "sleep"
             elif self.study_end:
@@ -3419,18 +4740,7 @@ class Pet:
                 self.set_state("blink", 0.16)
                 self.next_blink = now + random.uniform(2.2, 4.8)
             elif self.wander:
-                wx, wy = self.wander
-                ddx, ddy = wx - self.x, wy - self.y
-                dd = math.hypot(ddx, ddy)
-                if dd < 6:
-                    self.wander = None
-                    self.set_state("idle")
-                else:
-                    self.facing = 1 if ddx > 0 else -1
-                    step = 1.8 * f
-                    self.x += ddx / dd * step
-                    self.y += ddy / dd * step * 0.7
-                    self.state = "walk1" if int(now * 4) % 2 == 0 else "walk2"
+                pass   # 闲逛移动在上面独立推进，这里不抢状态
             elif now > self.next_action:
                 self.random_action(now)
             elif dist < 120 and not self.sit_window:
@@ -3449,7 +4759,7 @@ class Pet:
             # 缓动：越近越慢
             self.x += dx / dist * step
             self.y += dy / dist * step * 0.7
-            self.state = "walk1" if int(now * 4) % 2 == 0 else "walk2"
+            self.state = "walk1"   # 帧/起伏由走路动画统一推进
             self.state_until = 0
 
         if now > self.next_phrase and not animating and not self.sleeping and self.state != "lie" and not self.game and not self.hide:
@@ -3457,8 +4767,28 @@ class Pet:
             self.say(random.choice(pool))
             self.next_phrase = now + random.uniform(45, 100)
 
-        # 探向鼠标 + 呼吸/跳舞起伏 + 跳跃
-        amt = min(10.0, 3000.0 / dist)
+        # ---- v8.7.2 走路动画：按本帧实际移动距离推进 ----
+        # 散步/入场/扔球/闲逛/跟随/躲猫猫回程全走这一套：交替两帧 +
+        # 身体起伏 + 左右摆动，步频随速度；停下平滑衰减并切回站姿。
+        moved = math.hypot(self.x - self._last_xy[0],
+                           self.y - self._last_xy[1])
+        if self.state in WALK_POSES and moved > 0.05 and not self.drag:
+            self.walk_phase += moved
+            pose, self.walk_dx, self.walk_dy = walk_frame(
+                self.walk_phase, self.facing, self.h)
+            self.state = pose
+            self.state_until = 0
+        else:
+            self.walk_dx = int(self.walk_dx * 0.6)
+            self.walk_dy = int(self.walk_dy * 0.6)
+            if self.state in WALK_POSES and not self.drag \
+                    and not animating:
+                self.set_state("idle")   # 停下平滑切回站姿
+        self._last_xy = (self.x, self.y)
+        is_walking = self.state in WALK_POSES
+
+        # 探向鼠标 + 呼吸/跳舞起伏 + 跳跃（走路时不探向，免得和步态打架）
+        amt = 0.0 if is_walking else min(10.0, 3000.0 / dist)
         lean_a = min(1.0, 0.15 * f)
         self.lean_x += (dx / dist * amt - self.lean_x) * lean_a
         self.lean_y += (dy / dist * amt * 0.6 - self.lean_y) * lean_a
@@ -3483,6 +4813,8 @@ class Pet:
             exit_img = self.exit_imgs.get(
                 (self.state, self.facing, exit_scale_index(self.exit_scale)))
         swd = max(20, self.w * 0.55 - lift * 0.25)
+        if is_walking:
+            swd *= 1.0 + self.walk_dy * 0.012   # 身体抬起时影子略缩
         if exit_img is not None:
             swd *= self.exit_scale
         if not self.sit_window:
@@ -3498,6 +4830,9 @@ class Pet:
             img = self.imgs[(self.state, self.facing)]
             px, py = pose_draw_xy(self.state, self.facing,
                                   img.height(), self.w, self.h)
+            # 走路起伏/摆动是绘制偏移：地面线基准和窗口位置都不动
+            px += self.walk_dx
+            py += self.walk_dy
             c.create_image(px, py, anchor="nw", image=img)
             self.draw_accessory(c, dx=px - 15, dy=py)
         if self.fetch:
