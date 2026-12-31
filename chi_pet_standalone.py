@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-小叽独立桌宠 v8.7.6（60fps）
+小叽独立桌宠 v8.7.7（60fps）
 纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
 
 功能一览：
@@ -56,6 +56,12 @@
   悬停在提示行上暂停消失（留够点“去商店”的时间），点提示行
   去商店后恢复默认；商店/任务子窗口顶部提示同步消失；长提示
   文案精简到两行内，不再撑高面板
+- v8.7.7 开机自启动开关：面板设置/托盘右键/右键小叽一键开关，
+  写当前用户注册表 HKCU Run 值指向 pythonw 直跑脚本（不闪黑
+  窗口、免管理员）；状态以系统实测为准不存存档，移动过文件夹
+  路径旧了自动修正；旧版手动放启动文件夹的自启文件会检测、
+  显示为已开启（旧方式），点开关清理时只删小叽的行/快捷方式，
+  不误伤同一文件里别的程序
 """
 import os, sys, math, time, random, json, shutil, datetime, queue, threading
 if sys.platform != "win32":
@@ -814,6 +820,13 @@ def action_tooltip(action, ctx=None):
         "toggle_click_through": "鼠标穿透：点击穿过她落到下层窗口；关要从托盘右键或面板设置",
         "toggle_entrance": "入场/退场动画：启动走进来、退出挥手变小消失（关掉直接出现/消失）",
         "toggle_low_reminders": "状态低时提醒我：饱腹/精力/清洁/心情<30或健康<45时她气泡提醒（带冷却）",
+        "toggle_autostart": {
+            "on": "开机自启动：已开启，下次开机她自己出来；点一下关闭",
+            "stale": "开机自启动：已开启但路径是旧的，点一下更新到当前文件夹",
+            "legacy": "开机自启动：旧版手动方式开着，点一下关闭并清理（再点用新方式开启）",
+            "unsupported": "开机自启动：只支持 Windows",
+        }.get(ctx.get("autostart_state"),
+              "开机自启动：点一下开启，下次开机她自己出来（不用再手动放启动文件夹）"),
         "size_down": "变小一档（体型会保存）",
         "size_up": "变大一档（体型会保存）",
         "pomo_cancel": "取消正在进行的番茄钟（不给奖励）",
@@ -1056,6 +1069,231 @@ def rounded_rect(c, x1, y1, x2, y2, r, **kw):
            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
     return c.create_polygon(pts, smooth=True, **kw)
 
+# ================= v8.7.7 开机自启动（纯逻辑 + winreg 适配）=================
+# 机制：当前用户注册表 HKCU\...\CurrentVersion\Run 写一个值，
+# 指向 "pythonw.exe" "…\app\chi_pet_standalone.py"。选它不选
+# shell:startup 放 bat/lnk 的理由：免管理员、不用生成快捷方式文件、
+# pythonw 直跑脚本不闪黑窗口（bat 会闪）、开关状态读注册表就能
+# 核实、关闭删值即净。脚本找精灵图/存档全基于 __file__ 所在目录
+# （HERE），不依赖工作目录，所以 Run 里不用设 cwd。路径含空格/
+# 中文时两个路径都加引号，注册表 REG_SZ 存 Unicode 没问题。
+# 开关状态以系统实际为准，不存存档字段假装：注册表值与当前命令
+# 一致=on；有值但指向旧路径（移动过文件夹）=stale，显示已开启
+# 并自动修正到当前路径；注册表没有、但 shell:startup 里有旧版
+# 手动放的自启文件=legacy，同样显示已开启（点了是真关闭并清理，
+# 再点用注册表方式开启），避免“显示关着其实开机自己出来”。
+AUTOSTART_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE_NAME = "ChiDesktopPet"
+# 旧版手动自启文件里认小叽的标记（全小写比对）
+CHI_START_MARKERS = ("chi_pet_standalone", "start-chi", "chi-desktop-pet")
+
+def autostart_command(executable=None, script=None, exists=os.path.exists):
+    """拼自启动命令（纯函数）：优先 pythonw（不闪黑窗口）。
+
+    当前进程是 python.exe 启动的（如手动 python 跑）就找同目录的
+    pythonw.exe 换上；py.exe 启动器同理换 pyw.exe；找不到就用
+    当前解释器原样（能跑，只是可能闪一下控制台）。
+    """
+    exe = executable or sys.executable or "pythonw.exe"
+    # 用 ntpath 拆：Windows 路径的反斜杠在任何平台都认
+    import ntpath
+    folder, base = ntpath.split(exe)
+    low = base.lower()
+    if low in ("python.exe", "py.exe"):
+        cand = ntpath.join(folder, "pythonw.exe" if low == "python.exe"
+                           else "pyw.exe")
+        if exists(cand):
+            exe = cand
+    script = script or os.path.abspath(__file__)
+    return f'"{exe}" "{script}"'
+
+def _norm_autostart_cmd(cmd):
+    """命令规范化比对：大小写/斜杠方向/多余空格不算路径变化。"""
+    return " ".join(str(cmd or "").replace("/", "\\").lower().split())
+
+def autostart_state(value, command):
+    """注册表值 -> 状态（纯函数）：off 没有值 / on 与当前命令一致 /
+    stale 有值但指向别处（旧路径或旧启动方式，需要修正）。"""
+    if not value or not str(value).strip():
+        return "off"
+    return "on" if _norm_autostart_cmd(value) == \
+        _norm_autostart_cmd(command) else "stale"
+
+def autostart_toggle_plan(state):
+    """点一次开关该做什么（纯函数）：on/legacy->off 真关闭；
+    off->on 开启；stale->fix 修正路径（不误关，用户再点才关）；
+    unsupported/error->none 只提示不乱动。"""
+    return {"on": "off", "legacy": "off", "off": "on",
+            "stale": "fix"}.get(state, "none")
+
+def _is_chi_start_text(text):
+    low = str(text or "").lower()
+    return any(m in low for m in CHI_START_MARKERS)
+
+def clean_legacy_bat_bytes(data):
+    """清理旧手动自启 bat/cmd 里启动小叽的行（纯函数，按字节处理
+    不碰编码，他那个 bat 可能还顺带启动别的桌宠，绝不能整删）。
+
+    返回 (动作, 新内容)：none 没小叽的行不动 / edit 删掉小叽行、
+    其余原样保留 / delete 删完只剩空行注释之类，整个文件可删。
+    """
+    lines = data.splitlines(keepends=True)
+    kept, removed = [], False
+    for line in lines:
+        if _is_chi_start_text(line.decode("utf-8", "ignore")) or \
+                _is_chi_start_text(line.decode("gbk", "ignore")):
+            removed = True
+        else:
+            kept.append(line)
+    if not removed:
+        return "none", data
+    meaningful = []
+    for line in kept:
+        s = line.decode("utf-8", "ignore").strip().lower()
+        if s and not s.startswith(("rem ", "rem\t", "::", "@echo",
+                                   "echo", "chcp", "exit", "pause")):
+            meaningful.append(s)
+    if not meaningful:
+        return "delete", b""
+    return "edit", b"".join(kept)
+
+def legacy_lnk_is_chi(filename, data):
+    """启动文件夹里的 .lnk 是不是只启动小叽（纯函数）。
+
+    文件名带 start-chi/chi-desktop-pet，或快捷方式内容（目标路径
+    以 UTF-16 存）里有小叽标记，就认。但 chi-pets-autostart 这类
+    可能一个快捷方式带起两个桌宠的，不删、只提醒（返回 warn），
+    免得把另一个桌宠的自启也误杀。
+    返回 "delete" / "warn" / "none"。
+    """
+    name = os.path.basename(str(filename)).lower()
+    if "chi-pets" in name:
+        return "warn"
+    if "start-chi" in name or "chi-desktop-pet" in name:
+        return "delete"
+    if data:
+        for enc in ("utf-16le", "utf-8", "gbk"):
+            if _is_chi_start_text(data.decode(enc, "ignore")):
+                return "delete"
+    return "none"
+
+def startup_folder(env=None):
+    """当前用户 shell:startup 文件夹路径（纯函数）。"""
+    appdata = (env or os.environ).get("APPDATA", "")
+    if not appdata:
+        return ""
+    return os.path.join(appdata, "Microsoft", "Windows",
+                        "Start Menu", "Programs", "Startup")
+
+def scan_legacy_startup(folder=None):
+    """扫启动文件夹里旧版手动自启文件，返回 [(路径, 动作)]，
+    动作 delete/edit/warn（edit 的新内容清理时现算）。只扫不改。"""
+    folder = startup_folder() if folder is None else folder
+    out = []
+    if not folder or not os.path.isdir(folder):
+        return out
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for name in names:
+        path = os.path.join(folder, name)
+        low = name.lower()
+        if not os.path.isfile(path):
+            continue
+        try:
+            if low.endswith((".bat", ".cmd")):
+                with open(path, "rb") as f:
+                    action, _new = clean_legacy_bat_bytes(f.read())
+                if action != "none":
+                    out.append((path, action))
+            elif low.endswith(".lnk"):
+                with open(path, "rb") as f:
+                    action = legacy_lnk_is_chi(name, f.read())
+                if action != "none":
+                    out.append((path, action))
+        except OSError:
+            continue
+    return out
+
+def cleanup_legacy_startup(folder=None):
+    """清理旧手动自启（避免和注册表自启开机双开；单实例 mutex
+    本来也会拦住第二个，但没必要让它白跑一趟）。
+
+    bat/cmd 只删小叽的行、其余保留；只剩空壳就删文件；只指向
+    小叽的 .lnk 删掉；可能带起两个桌宠的只提醒不删。
+    返回说明字符串列表（给提示行用），没清理到返回空列表。
+    """
+    notes = []
+    for path, action in scan_legacy_startup(folder):
+        name = os.path.basename(path)
+        try:
+            if action == "warn":
+                notes.append(f"启动文件夹里的 {name} 可能还带别的"
+                             "程序，没动它")
+            elif action == "edit":
+                with open(path, "rb") as f:
+                    _a, new = clean_legacy_bat_bytes(f.read())
+                with open(path, "wb") as f:
+                    f.write(new)
+                notes.append(f"已从 {name} 里去掉小叽的旧自启行"
+                             "（其余保留）")
+            else:   # delete
+                os.remove(path)
+                notes.append(f"已清掉旧手动自启 {name}")
+        except OSError as exc:
+            notes.append(f"{name} 没清掉（{exc}），可手动删")
+    return notes
+
+class _WinRegAutostart:
+    """HKCU Run 键读写（仅 Windows，winreg 标准库）。
+
+    接口 read()->str|None / write(cmd) / delete()，测试可用假
+    对象替换。只动自己那个值名，绝不碰别人的自启项。
+    """
+    def __init__(self, reg=None):
+        if reg is None:
+            import winreg
+            reg = winreg
+        self.reg = reg
+
+    def read(self):
+        reg = self.reg
+        try:
+            with reg.OpenKey(reg.HKEY_CURRENT_USER,
+                             AUTOSTART_REG_KEY) as key:
+                value, _kind = reg.QueryValueEx(key,
+                                                AUTOSTART_VALUE_NAME)
+                return value
+        except FileNotFoundError:
+            return None
+
+    def write(self, command):
+        reg = self.reg
+        with reg.CreateKey(reg.HKEY_CURRENT_USER,
+                           AUTOSTART_REG_KEY) as key:
+            reg.SetValueEx(key, AUTOSTART_VALUE_NAME, 0,
+                           reg.REG_SZ, command)
+
+    def delete(self):
+        reg = self.reg
+        try:
+            with reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_REG_KEY,
+                             0, reg.KEY_SET_VALUE) as key:
+                reg.DeleteValue(key, AUTOSTART_VALUE_NAME)
+        except FileNotFoundError:
+            pass
+
+def make_autostart_backend(platform=None):
+    """Windows 返回注册表后端，非 Windows 返回 None（优雅降级：
+    按钮显示不支持、点了提示，不报错）。"""
+    if (platform or sys.platform) != "win32":
+        return None
+    try:
+        return _WinRegAutostart()
+    except Exception:
+        return None
+
 # ================= v8 系统托盘（纯 ctypes，零依赖）=================
 # 菜单结构是纯数据，方便测试：(action, 标签) / (None, 标签, [子菜单]) / ("check:key", 标签) / ("-", "")
 TRAY_MENU = [
@@ -1095,6 +1333,7 @@ TRAY_MENU = [
     ("check:click_through", "鼠标穿透（用托盘关闭）"),
     ("check:entrance_animation", "入场/退场动画"),
     ("check:low_stat_reminders", "状态低时提醒我"),
+    ("check:autostart", "🚀 开机自启动"),
     (None, "🎨 面板皮肤",
      [(f"skin:{k}", THEME_NAMES[k]) for k in THEME_ORDER]),
     ("-", ""),
@@ -1111,7 +1350,7 @@ def dashboard_actions():
             "shop", "quests", "diary", "achievements", "album",
             "toggle_follow", "toggle_sit", "toggle_particles", "toggle_visible",
             "toggle_topmost", "toggle_click_through",
-            "toggle_entrance", "toggle_low_reminders",
+            "toggle_entrance", "toggle_low_reminders", "toggle_autostart",
             "size_down", "size_up", "pomo_cancel", "home", "home_reset",
             "perform", "quit",
             "status", "tray_status"]
@@ -1524,6 +1763,21 @@ class Pet:
         self._notice_remaining_ms = 0    # 悬停暂停时剩多少
         self._notice_hover = False
         self._subwindow_notice_labels = []  # 商店/任务顶部提示标签
+        # ---- v8.7.7 开机自启动：状态以注册表/启动文件夹实测为准，
+        # 不存存档；路径旧了（移动过文件夹）启动时自动修正并在
+        # 打招呼时提一句，旧手动自启文件只在点开关时清理说明
+        self.autostart_backend = make_autostart_backend()
+        self.autostart_state = "unsupported"
+        self.autostart_on = False
+        self._autostart_fixed = False
+        self._refresh_autostart()
+        if self.autostart_state == "stale":
+            try:
+                self.autostart_backend.write(autostart_command())
+                self._autostart_fixed = True
+                self._refresh_autostart()
+            except Exception:
+                pass    # 修不了就留 stale，点开关时还会再试并提示
         root.report_callback_exception = self._tk_callback_error
         self.ensure_day()
 
@@ -1572,7 +1826,9 @@ class Pet:
         self._greeting = (f"{greet}我是小叽，Lv.{self.level()}"
                           f"「{stage_of(self.level())[1]}」"
                           + ("（鼠标穿透中，用托盘关闭）"
-                             if self.click_through else ""))
+                             if self.click_through else "")
+                          + ("（开机自启动路径已更新到当前文件夹）"
+                             if self._autostart_fixed else ""))
         if self.entrance_animation:
             # v8.7 入场：先藏到屏幕右边缘外，tick 里走进来→小跳→挥手，
             # 走到位置才冒打招呼气泡；托盘/面板照常可用，不阻塞。
@@ -2351,6 +2607,82 @@ class Pet:
                  else "好啦，状态低我也不吭声了")
         self.persist()
         self._sync_tray()
+
+    # ---- v8.7.7 开机自启动 ----
+    def _refresh_autostart(self):
+        """按系统实际状态刷新开关显示：注册表优先，注册表没有
+        再看启动文件夹旧手动文件（legacy 也算开着）。"""
+        backend = getattr(self, "autostart_backend", None)
+        if backend is None:
+            self.autostart_state = "unsupported"
+            self.autostart_on = False
+            return self.autostart_state
+        try:
+            state = autostart_state(backend.read(), autostart_command())
+        except Exception:
+            state = "error"
+        if state == "off" and scan_legacy_startup():
+            state = "legacy"
+        self.autostart_state = state
+        self.autostart_on = state in ("on", "stale", "legacy")
+        return state
+
+    def toggle_autostart(self):
+        """点一次开机自启动开关：结果必走提示行，绝不静默。
+
+        开启=写 HKCU Run 值并清理旧手动自启（防开机双开）；
+        关闭=删注册表值并清理旧手动自启（真关干净）；
+        路径旧了=先修正到当前文件夹（不误关，再点才关）。
+        """
+        backend = getattr(self, "autostart_backend", None)
+        if backend is None:
+            self._notify("🚀 开机自启动只支持 Windows，这台电脑"
+                         "用不了", kind="warn",
+                         bubble_text="开机自启动只支持 Windows")
+            return
+        state = self._refresh_autostart()
+        plan = autostart_toggle_plan(state)
+        try:
+            if plan == "on":
+                backend.write(autostart_command())
+                notes = cleanup_legacy_startup()
+                text = "🚀 开机自启动已开启，下次开机我自己出来啦"
+                if notes:
+                    text += "；" + "；".join(notes)
+                self._notify(text, bubble_text="开机自启动开啦，"
+                             "下次开机见")
+            elif plan == "fix":
+                backend.write(autostart_command())
+                notes = cleanup_legacy_startup()
+                text = ("🚀 开机自启动路径已更新到当前文件夹"
+                        "（还是开着的，再点一次可关闭）")
+                if notes:
+                    text += "；" + "；".join(notes)
+                self._notify(text, bubble_text="自启动路径更新好啦")
+            elif plan == "off":
+                backend.delete()
+                notes = cleanup_legacy_startup()
+                text = "🚀 开机自启动已关闭，下次开机我不会自己出来"
+                if state == "legacy":
+                    text += "（旧手动方式已清理，再点一次可用"
+                    text += "新方式开启）"
+                if notes:
+                    text += "；" + "；".join(notes)
+                self._notify(text, bubble_text="开机自启动关啦")
+            else:
+                self._notify("🚀 开机自启动状态读不出来，没敢乱动；"
+                             "重启小叽再试，或截图告诉我",
+                             kind="warn",
+                             bubble_text="自启动状态读不出来")
+        except Exception as exc:
+            self._notify(f"🚀 开机自启动设置失败：{exc}；"
+                         "没改成功，截图告诉我", kind="warn",
+                         bubble_text="自启动设置失败啦")
+        self._refresh_autostart()
+        try:
+            self._sync_tray()
+        except Exception:
+            pass
 
     def _finish_entrance(self):
         """入场结束（或看门狗兜底）：落到目标位置，补打招呼。幂等。"""
@@ -3577,6 +3909,8 @@ class Pet:
                 "toys_owned": self.save.get("toys_owned", []),
                 "unlocked_acc": self.save.get("unlocked_acc", ["bow"]),
                 "affection": self.save.get("affection", 0),
+                "autostart_state": getattr(self, "autostart_state",
+                                           "unsupported"),
                 "accessory": getattr(self, "accessory", None)}
 
     def _attach_tooltip(self, widget, text):
@@ -4007,6 +4341,7 @@ class Pet:
                           f"好感 {s['affection']}（{level_of(s['affection'])}）"
                      ).pack(pady=(12, 0))
         else:  # settings
+            self._refresh_autostart()   # 开关状态以系统实测为准
             self._dash_section(content, "⚙ 设置开关")
             self._dash_grid(content, [
                 (("✓ " if self.follow else "") + "跟随鼠标", "toggle_follow"),
@@ -4020,7 +4355,14 @@ class Pet:
                 (("✓ " if self.entrance_animation else "") + "入场/退场动画",
                  "toggle_entrance"),
                 (("✓ " if self.low_stat_reminders else "") + "状态低时提醒我",
-                 "toggle_low_reminders")], 2)
+                 "toggle_low_reminders"),
+                (("✓ " if self.autostart_on else "")
+                 + "🚀 开机自启动"
+                 + ("（旧方式）" if self.autostart_state == "legacy"
+                    else "（不支持）" if self.autostart_state
+                    == "unsupported" else ""),
+                 "toggle_autostart", False,
+                 self.autostart_state == "unsupported")], 2)
             self._dash_section(content, "🎨 面板皮肤（点选立即换）")
             skin_grid = tk.Frame(content, bg=THEME["bg"])
             skin_grid.pack(fill="x")
@@ -4188,6 +4530,7 @@ class Pet:
                 "toggle_click_through": self.toggle_click_through,
                 "toggle_entrance": self.toggle_entrance,
                 "toggle_low_reminders": self.toggle_low_reminders,
+                "toggle_autostart": self.toggle_autostart,
                 "size_down": lambda: self.resize(self.height - 20),
                 "size_up": lambda: self.resize(self.height + 20),
                 "pomo_cancel": self.cancel_pomodoro,
@@ -4300,6 +4643,12 @@ class Pet:
                       command=self.toggle_entrance)
         m.add_command(label=("✓ " if self.low_stat_reminders else "") + "状态低时提醒我",
                       command=self.toggle_low_reminders)
+        self._refresh_autostart()
+        m.add_command(label=("✓ " if self.autostart_on else "")
+                      + "🚀 开机自启动"
+                      + ("（旧方式）" if self.autostart_state == "legacy"
+                         else ""),
+                      command=self.toggle_autostart)
         skin_menu = tk.Menu(m, tearoff=0)
         for key in THEME_ORDER:
             skin_menu.add_command(
@@ -4332,7 +4681,10 @@ class Pet:
                                      "entrance_animation":
                                          self.entrance_animation,
                                      "low_stat_reminders":
-                                         self.low_stat_reminders}
+                                         self.low_stat_reminders,
+                                     "autostart":
+                                         getattr(self, "autostart_on",
+                                                 False)}
 
     def toggle_visible(self):
         self.visible = not self.visible
@@ -4380,6 +4732,7 @@ class Pet:
             "check:click_through": self.toggle_click_through,
             "check:entrance_animation": self.toggle_entrance,
             "check:low_stat_reminders": self.toggle_low_reminders,
+            "check:autostart": self.toggle_autostart,
             "quit": self.quit,
         }
         fn = table.get(action)

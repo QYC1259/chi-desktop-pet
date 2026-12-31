@@ -9,11 +9,11 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/%E9%9B%B6%E4%BE%9D%E8%B5%96-%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93-ff7aa2" alt="零依赖 · 纯标准库">
   <img src="https://img.shields.io/badge/license-MIT%20%28code%29-blue" alt="MIT (code)">
-  <img src="https://img.shields.io/badge/version-v8.7.6-ff7aa2" alt="version v8.7.6">
+  <img src="https://img.shields.io/badge/version-v8.7.7-ff7aa2" alt="version v8.7.7">
 </p>
 
 <p align="center">
-  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.6/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.7.6 发布包</a>
+  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.7/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.7.7 发布包</a>
   ·
   <a href="CHANGELOG.md">更新日志</a>
   ·
@@ -39,11 +39,12 @@
   - **🌱 养成**：按五维状态分类——🍰饱腹类喂食 / ⚡精力类睡觉 / 🫧清洁类洗澡 / 💗心情类散步和玩具 / 🌿健康类说明 / 📖成长类学习；按钮上写主效果，**鼠标停住约 0.5 秒看具体加多少、花多少**
   - **🎮 一起玩**：猜拳 / 扔球 / 躲猫猫 / 接爱心 / 跳舞派对 / 今日运势
   - **🖼 收集**：商店 / 任务 / 日记 / 成就 / 图鉴 / 装扮
-  - **⚙ 设置**：面板皮肤、跟随鼠标、坐窗口、季节粒子、显示开关、**置顶开关**、**鼠标穿透**、**入场/退场动画**、**状态低提醒**、大小、番茄钟、退出
+  - **⚙ 设置**：面板皮肤、跟随鼠标、坐窗口、季节粒子、显示开关、**置顶开关**、**鼠标穿透**、**入场/退场动画**、**状态低提醒**、**开机自启动**、大小、番茄钟、退出
 - 托盘**右键**是快捷菜单，**双击**显示/隐藏小叽，**悬停**看等级与心情；资源管理器（任务栏）重启后图标会自动恢复
 - **点击必有反馈**（v8.7.4）：面板顶部常驻提示行，每次点击都写结果——喂食成功写饱腹/心情数值变化，背包×0/饱腹已满/金币不够等拦截写清原因和差多少，点提示行直达商店；×0 按钮灰显但仍可点出原因
 - **提示行自动消失**（v8.7.6）：成功提示约 4 秒、拦截/去商店提示约 7 秒后自动恢复默认文案，不再常驻占面板；鼠标悬停在提示行上会暂停消失，点提示行去商店后恢复默认；商店/任务子窗口顶部提示同步消失
 - **免费食物修复**（v8.7.5）：修掉新存档缺 `feeds`/`pats` 键导致免费蛋糕/团子/热茶点了没反应的真 bug（存档自动补齐、进度不丢）；点击出错时提示行会写出错误并记 `error.log`，不再静默
+- **开机自启动开关**（v8.7.7）：面板 ⚙ 设置 / 托盘右键 / 右键小叽一键开关，不用再手动放启动文件夹；写当前用户注册表 Run 值、pythonw 直跑不闪黑窗口，移动过文件夹路径会自动修正，旧版手动自启文件会检测并清理（只清小叽的，不误伤别的程序）
 - **6 套面板皮肤**（v8.7.3，⚙ 设置里点选立即换、会保存）：🌸樱花粉 / 🍮奶油黄 / ☁️天空蓝 / 🍃薄荷绿 / 🌌夜空星空（深色）/ 🪵原木暖棕；面板、商店/状态等子窗口、悬停说明、气泡全跟着换，按钮带描边和悬停/按下态；托盘右键和右键小叽也能换
 
 ### 🎭 22 种姿势 · 60fps 活生生的小叽
@@ -117,7 +118,7 @@
 ### 第 1 步：下载，先解除锁定，再解压
 
 从 [Releases](https://github.com/QYC1259/chi-desktop-pet/releases) 下载
-[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.6/chi-desktop-pet-standalone.zip)。
+[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.7/chi-desktop-pet-standalone.zip)。
 
 > ⚠️ **解压前先解除锁定，不然会弹「无法验证发布者」警告**：
 > 右键 zip → **属性** → 「常规」页最下方勾选 **解除锁定** → 确定，然后再解压。
@@ -147,11 +148,14 @@ chi-desktop-pet/
 双击文件夹里的 **`Start-Chi.bat`**，小叽就会出现在桌面上，托盘里也有她的图标。
 （等价命令：在 `app` 文件夹里运行 `pythonw chi_pet_standalone.py`）
 
-### 开机自启（可选）
+### 开机自启（可选，v8.7.7 起一键开关）
 
-1. 按 `Win+R`，输入 `shell:startup` 回车，打开启动文件夹
-2. 右键 `Start-Chi.bat` → 发送到 → 桌面快捷方式（或创建快捷方式），把快捷方式放进启动文件夹
-3. 以后开机小叽就自己出来啦
+左键托盘图标打开面板 → **⚙ 设置** → 点 **「🚀 开机自启动」**（托盘右键、右键小叽菜单里也有），
+打勾就是开着，下次开机小叽自己出来；再点一次关闭。
+原理是往当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写一个
+指向 `pythonw` + 脚本的值（免管理员、不闪黑窗口），关闭时删掉该值，不动其他程序的自启项。
+以前手动把快捷方式/bat 放进 `shell:startup` 的，开关会显示「✓ 🚀 开机自启动（旧方式）」，
+点一次会清理旧文件并关闭，再点一次用新方式开启；移动过程序文件夹后路径会自动修正。
 
 ### 覆盖升级
 
@@ -273,7 +277,7 @@ chi-desktop-pet/
 按[安装第 1 步](#第-1-步下载先解除锁定再解压)先对 zip「解除锁定」再解压，就不会弹了；
 已经弹了点「运行」即可。`Start-Chi.bat` 只是切到 `app/` 并运行 Python 脚本，
 可以用记事本打开检查；源码 `app/chi_pet_standalone.py` 也是纯文本、纯标准库，
-不联网、不写注册表。确认无误后在杀毒软件里选择允许/添加信任；
+不联网；只有你点开「开机自启动」时才往当前用户注册表 Run 键写一个值，关掉就删。确认无误后在杀毒软件里选择允许/添加信任；
 实在不放心，也可以不用 bat，在 `app/` 里打开终端手动运行 `pythonw chi_pet_standalone.py`。
 
 **没有 Python 怎么办？**
@@ -281,7 +285,7 @@ chi-desktop-pet/
 这是唯一的依赖——不需要 `pip install` 任何东西。
 
 **怎么卸载？**
-先退出小叽，然后删掉整个程序文件夹，再删掉 `shell:startup` 里你放的快捷方式（如果放了）。
+先在面板 ⚙ 设置里关掉「🚀 开机自启动」（旧版手动放进 `shell:startup` 的快捷方式也一并删掉），再退出小叽、删掉整个程序文件夹。
 存档和日志都在文件夹内，不想丢进度的话删之前先把 `app/chi_save.json` 备份出来。
 
 **能在 macOS / Linux 上跑吗？**
