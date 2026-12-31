@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-小叽独立桌宠 v8.7.7（60fps）
+小叽独立桌宠 v8.7.8（60fps）
 纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
 
 功能一览：
@@ -62,6 +62,13 @@
   路径旧了自动修正；旧版手动放启动文件夹的自启文件会检测、
   显示为已开启（旧方式），点开关清理时只删小叽的行/快捷方式，
   不误伤同一文件里别的程序
+- v8.7.8 扔球报错修复：update_fetch(now, f) 里 f = self.fetch
+  把帧因子参数 f 覆盖成状态 dict，随后 f["vx"] * f 变成
+  float * dict 抛 TypeError；且 tick 在末尾才重排下一帧，
+  异常后主循环停摆、扔球/躲猫猫一直灰显。改名帧因子参数；
+  tick 加异常自愈（清忙碌状态+提示+记日志，finally 必重排，
+  主循环永不停摆）；load_save 全字段类型清洗（技能/性格/
+  背包/任务计数等嵌套字段），防同类算术类型错误
 """
 import os, sys, math, time, random, json, shutil, datetime, queue, threading
 if sys.platform != "win32":
@@ -495,6 +502,136 @@ def migrate_legacy_save(save_path=SAVE_PATH):
         return False
 
 
+def _as_int(v, default=0, lo=None, hi=None):
+    """存档数值清洗：bool/dict/list/str 等垃圾类型一律回默认，
+    绝不让算术运算拿到 dict 抛 float*dict 这类 TypeError。"""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return default
+    try:
+        n = int(v)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if lo is not None:
+        n = max(lo, n)
+    if hi is not None:
+        n = min(hi, n)
+    return n
+
+
+def _as_float(v, default=0.0, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return default
+    try:
+        n = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if n != n or n in (float("inf"), float("-inf")):
+        return default
+    if lo is not None:
+        n = max(lo, n)
+    if hi is not None:
+        n = min(hi, n)
+    return n
+
+
+def clean_save(data):
+    """v8.7.8：全字段类型清洗（纯函数，可单测）。
+    v8.7.5 只清洗了少数计数键；技能/性格/背包/任务计数等嵌套
+    字段若类型不对（手改存档、旧版本结构变化），算术运算会
+    抛 float*dict / dict+int 这类错误。逐字段按期望类型清洗，
+    正常存档数值原样保留、进度不丢。"""
+    if not isinstance(data, dict):
+        data = {}
+    defaults = default_save()
+    for k, v in defaults.items():
+        data.setdefault(k, v)
+    # 整数计数/货币（非负）
+    for k in ("feeds", "pats", "affection", "coins", "coins_earned",
+              "stars", "stars_earned", "xp", "baths", "studies",
+              "walks", "events", "pomodoros", "best_score",
+              "rps_w", "rps_l", "rps_d", "fetch_count", "hide_found",
+              "parties", "fortunes", "combo_best", "quests_claimed",
+              "toys_used"):
+        data[k] = _as_int(data.get(k), defaults[k], lo=0)
+    data["height"] = _as_int(data.get("height"), 190, lo=90, hi=380)
+    # 五维/心情（0-100 浮点）
+    for k in ("mood", "hunger", "energy", "cleanliness"):
+        data[k] = _as_float(data.get(k), defaults[k], lo=0.0, hi=100.0)
+    # 开关（只认真 bool，垃圾值回默认）
+    for k in ("follow", "particles", "sit_window", "topmost",
+              "click_through", "entrance_animation",
+              "low_stat_reminders"):
+        if not isinstance(data.get(k), bool):
+            data[k] = defaults[k]
+    # 锚点：数值或 None
+    for k in ("home_x", "home_y"):
+        v = data.get(k)
+        data[k] = None if v is None else _as_float(v, None)
+    if not isinstance(data.get("skin"), str):
+        data["skin"] = defaults["skin"]
+    if not isinstance(data.get("accessory"), str) \
+            or data["accessory"] not in ACCESSORIES:
+        data["accessory"] = None
+    # 字符串列表
+    for k in ("achievements", "unlocked_acc", "toys_owned",
+              "foods_tried", "diary"):
+        v = data.get(k)
+        data[k] = [x for x in v if isinstance(x, str)] \
+            if isinstance(v, list) else list(defaults[k])
+    if "bow" not in data["unlocked_acc"]:
+        data["unlocked_acc"].append("bow")
+    data["diary"] = data["diary"][-30:]
+    # 背包：物品 -> 非负整数库存
+    inv = data.get("inventory")
+    data["inventory"] = {
+        k: _as_int(v, 0, lo=0) for k, v in inv.items()
+        if isinstance(k, str)} if isinstance(inv, dict) else {}
+    # 技能：{技能: {lv:1-10, xp:>=0}}；值写成裸数字时当等级
+    skills = data.get("skills")
+    clean_skills = {}
+    for k in SKILLS:
+        v = skills.get(k) if isinstance(skills, dict) else None
+        if isinstance(v, dict):
+            clean_skills[k] = {"lv": _as_int(v.get("lv"), 1, lo=1, hi=10),
+                               "xp": _as_int(v.get("xp"), 0, lo=0)}
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            clean_skills[k] = {"lv": _as_int(v, 1, lo=1, hi=10), "xp": 0}
+        else:
+            clean_skills[k] = {"lv": 1, "xp": 0}
+    data["skills"] = clean_skills
+    # 性格：{维度: 0-100}
+    traits = data.get("traits")
+    data["traits"] = {
+        k: _as_float(traits.get(k) if isinstance(traits, dict) else None,
+                     50.0, lo=0.0, hi=100.0)
+        for k in defaults["traits"]}
+    # 每日/每周计数桶：date/key 是字符串，其余是非负整数计数
+    for bucket_key, label_key in (("day", "date"), ("week", "key")):
+        bucket = data.get(bucket_key)
+        clean_bucket = {}
+        if isinstance(bucket, dict):
+            if isinstance(bucket.get(label_key), str):
+                clean_bucket[label_key] = bucket[label_key]
+            for k, v in bucket.items():
+                if k != label_key and isinstance(k, str):
+                    clean_bucket[k] = _as_int(v, 0, lo=0)
+        data[bucket_key] = clean_bucket
+    # 任务：只留结构合法的
+    quests = data.get("quests")
+    data["quests"] = [
+        {"id": q["id"], "claimed": bool(q.get("claimed"))}
+        for q in quests
+        if isinstance(q, dict) and isinstance(q.get("id"), str)
+        and q["id"] in QUEST_BY_ID] \
+        if isinstance(quests, list) else []
+    wq = data.get("weekly_quest")
+    data["weekly_quest"] = (
+        {"id": wq["id"], "claimed": bool(wq.get("claimed"))}
+        if isinstance(wq, dict) and isinstance(wq.get("id"), str)
+        and wq["id"] in QUEST_BY_ID else {})
+    return data
+
+
 def load_save():
     migrate_legacy_save(SAVE_PATH)
     data = default_save()
@@ -506,40 +643,21 @@ def load_save():
             break
         except Exception:
             raw = None
-    if raw:
+    if isinstance(raw, dict) and raw:
         is_old = "xp" not in raw          # v6 及以前的存档迁移
         data.update(raw)
         if is_old:
             # 老玩家补偿：好感折算经验、星星折算金币，不从零开始
-            data["xp"] = min(3000, int(data.get("affection", 0)) * 2)
-            data["coins"] = 200 + int(data.get("stars_earned", 0)) * 2
-        # 补齐可能缺失的嵌套字段
-        if not isinstance(data.get("skills"), dict):
-            data["skills"] = default_save()["skills"]
-        if not isinstance(data.get("traits"), dict):
-            data["traits"] = default_save()["traits"]
-        for k, v in default_save()["skills"].items():
-            data["skills"].setdefault(k, v)
-        for k, v in default_save()["traits"].items():
-            data["traits"].setdefault(k, v)
+            data["xp"] = min(3000, _as_int(data.get("affection"), 0, lo=0) * 2)
+            data["coins"] = 200 + _as_int(data.get("stars_earned"), 0, lo=0) * 2
         try:  # 自动备份，存档坏了能从 .bak 恢复
             shutil.copyfile(SAVE_PATH, SAVE_PATH.replace(".json", ".bak.json"))
         except Exception:
             pass
-    # v8.7.5：补齐/清洗所有默认键。v8.7.2~v8.7.4 的新存档缺
-    # feeds/pats（被注释误吞），老存档文件里也没有，load 时必须
-    # 补回来，否则 feed()/摸头直接 KeyError 且被 tk 回调吞掉。
-    for k, v in default_save().items():
-        data.setdefault(k, v)
-    for k in ("feeds", "pats", "affection", "coins", "stars", "xp",
-              "baths", "studies", "walks", "events"):
-        try:
-            data[k] = max(0, int(data.get(k) or 0))
-        except (TypeError, ValueError):
-            data[k] = 0
-    if not isinstance(data.get("inventory"), dict):
-        data["inventory"] = {}
-    return data
+    # v8.7.5 补齐缺失键（feeds/pats 被注释误吞）+ v8.7.8 全字段
+    # 类型清洗：任何字段类型不对都回默认/夹范围，进度不丢，
+    # 算术运算永远拿到数值而不是 dict/list/str。
+    return clean_save(data)
 
 
 def valid_window_rect(rect, sw, sh):
@@ -1720,6 +1838,7 @@ class Pet:
         self.study_end = None
         self.walk_tour = None
         self.last_tick = time.time()
+        self._last_tick_error = 0   # v8.7.8 tick 异常报告节流
         self.next_event = time.time() + random.uniform(1200, 2400)
         self.next_autosave = time.time() + 60
         # ---- v8.7 入场/退场/状态低提醒 ----
@@ -3031,26 +3150,30 @@ class Pet:
         return self._notify("🎾 球扔出去啦，她去捡了，捡完回锚点",
                             bubble_text="扔球啦！我去捡！", sec=2.5)
 
-    def update_fetch(self, now, f=1.0):
-        f = self.fetch
+    def update_fetch(self, now, frame_factor=1.0):
+        # v8.7.8：参数原名 f，函数里 f = self.fetch 把帧因子覆盖成
+        # 状态 dict，随后 f["vx"] * f 变成 float * dict 抛 TypeError
+        # （用户实机扔球报错）。状态改名 st，帧因子改名 frame_factor，
+        # 两者永不重名。
+        st = self.fetch
         ground = self.floor + self.h - 18
-        if f["phase"] == "throw":
-            f["ball"][0] += f["vx"] * f
-            f["ball"][1] += f["vy"] * f
-            f["vy"] += 0.85 * f
-            if f["ball"][1] >= ground:
-                f["ball"][1] = ground
-                f["phase"] = "chase"
-        elif f["phase"] in ("chase", "return"):
-            target = f["ball"][0] - self.w / 2 if f["phase"] == "chase" else f["home_x"]
-            target_y = self.floor if f["phase"] == "chase" else f.get("home_y", self.floor)
+        if st["phase"] == "throw":
+            st["ball"][0] += st["vx"] * frame_factor
+            st["ball"][1] += st["vy"] * frame_factor
+            st["vy"] += 0.85 * frame_factor
+            if st["ball"][1] >= ground:
+                st["ball"][1] = ground
+                st["phase"] = "chase"
+        elif st["phase"] in ("chase", "return"):
+            target = st["ball"][0] - self.w / 2 if st["phase"] == "chase" else st["home_x"]
+            target_y = self.floor if st["phase"] == "chase" else st.get("home_y", self.floor)
             dx = target - self.x
             if abs(dx) > 2:
                 self.facing = 1 if dx > 0 else -1
             if abs(dx) < 8 and abs(target_y - self.y) < 10:
-                if f["phase"] == "chase":
-                    f["phase"] = "pickup"
-                    f["pause_until"] = now + 0.7
+                if st["phase"] == "chase":
+                    st["phase"] = "pickup"
+                    st["pause_until"] = now + 0.7
                     self.set_state("heart", 0.7)
                     self.say("捡到啦！", 2)
                     self.hearts(4)
@@ -3072,15 +3195,16 @@ class Pet:
                     self.add_stars(1, quiet=True)
                     self.check_achievements()
             else:
-                self.x += max(-6.5 * f, min(6.5 * f, dx))
+                self.x += max(-6.5 * frame_factor,
+                              min(6.5 * frame_factor, dx))
                 self.y += (target_y - self.y) * 0.3
                 self.state = "walk1"   # 帧/起伏由 tick 走路动画统一推进
                 self.state_until = 0
-                if f["phase"] == "return":
-                    f["ball"] = [self.x + self.w / 2 + self.facing * self.w * 0.3,
-                                 self.y + self.h * 0.55]
-        elif f["phase"] == "pickup" and now >= f["pause_until"]:
-            f["phase"] = "return"
+                if st["phase"] == "return":
+                    st["ball"] = [self.x + self.w / 2 + self.facing * self.w * 0.3,
+                                  self.y + self.h * 0.55]
+        elif st["phase"] == "pickup" and now >= st["pause_until"]:
+            st["phase"] = "return"
 
     def start_hide(self):
         if self.hide or self.fetch:
@@ -3246,11 +3370,14 @@ class Pet:
     def track(self, metric, n=1):
         self.ensure_day()
         for bucket in (self.save["day"], self.save["week"]):
-            bucket[metric] = bucket.get(metric, 0) + n
+            bucket[metric] = _as_int(bucket.get(metric), 0, lo=0) + n
 
     def shift_trait(self, name, delta):
         t = self.save.setdefault("traits", {})
-        t[name] = max(0.0, min(100.0, t.get(name, 50) + delta))
+        if not isinstance(t, dict):
+            t = self.save["traits"] = {}
+        t[name] = max(0.0, min(100.0,
+                               _as_float(t.get(name), 50.0) + delta))
 
     def gain_xp(self, n, reason=""):
         before_lv = self.level()
@@ -3272,7 +3399,14 @@ class Pet:
         self.check_achievements()
 
     def gain_skill(self, name, n):
-        sk = self.save.setdefault("skills", {}).setdefault(name, {"lv": 1, "xp": 0})
+        skills = self.save.setdefault("skills", {})
+        if not isinstance(skills, dict):
+            skills = self.save["skills"] = {}
+        sk = skills.get(name)
+        if not isinstance(sk, dict):
+            sk = skills[name] = {"lv": 1, "xp": 0}
+        sk["lv"] = _as_int(sk.get("lv"), 1, lo=1, hi=10)
+        sk["xp"] = _as_int(sk.get("xp"), 0, lo=0)
         if sk["lv"] >= 10:
             return
         sk["xp"] += int(n)
@@ -3285,7 +3419,10 @@ class Pet:
         self.check_achievements()
 
     def skill_lv(self, name):
-        return self.save.get("skills", {}).get(name, {}).get("lv", 1)
+        skills = self.save.get("skills", {})
+        sk = skills.get(name) if isinstance(skills, dict) else None
+        return _as_int(sk.get("lv"), 1, lo=1, hi=10) \
+            if isinstance(sk, dict) else 1
 
     def add_coins(self, n, quiet=True):
         self.save["coins"] = self.save.get("coins", 0) + int(n)
@@ -4892,6 +5029,40 @@ class Pet:
 
     # ---------------- 主循环 ----------------
     def tick(self):
+        """v8.7.8 主循环自愈包装：以前 tick 在末尾才重排下一帧，
+        中途抛异常（如扔球 float*dict）后 root.after 永不执行，
+        主循环停摆、忙碌状态卡住、扔球/躲猫猫一直灰显。
+        现在：异常时清掉活动状态机（她恢复可玩）、提示行+日志
+        报告（10 秒内只报一次防刷屏），finally 必重排下一帧，
+        主循环永不停摆。"""
+        try:
+            self._tick_once()
+        except Exception as exc:
+            self.fetch = None
+            self.hide = None
+            self.walk_tour = None
+            self.wander = None
+            self.game = None
+            self.party_end = 0
+            now = time.time()
+            if now - getattr(self, "_last_tick_error", 0) > 10:
+                self._last_tick_error = now
+                try:
+                    self._report_click_error("tick", exc)
+                except Exception:
+                    pass
+                try:
+                    self._refresh_dashboard(rebuild=True)
+                except Exception:
+                    pass
+        finally:
+            if not getattr(self, "_quit_done", False):
+                try:
+                    self.root.after(16, self.tick)   # 60fps
+                except Exception:
+                    pass
+
+    def _tick_once(self):
         now = time.time()
         dt = min(0.1, max(0.001, now - self.last_tick))   # 60fps delta-time
         self.last_tick = now
@@ -5231,7 +5402,7 @@ class Pet:
 
         self._bob, self._jy = bob, jy
         self._place_window()
-        self.root.after(16, self.tick)   # 60fps
+        # 下一帧由 tick() 包装的 finally 重排（异常也不停摆）
 
 
 _mutex_handle = None

@@ -9,11 +9,11 @@
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/%E9%9B%B6%E4%BE%9D%E8%B5%96-%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93-ff7aa2" alt="零依赖 · 纯标准库">
   <img src="https://img.shields.io/badge/license-MIT%20%28code%29-blue" alt="MIT (code)">
-  <img src="https://img.shields.io/badge/version-v8.7.7-ff7aa2" alt="version v8.7.7">
+  <img src="https://img.shields.io/badge/version-v8.7.8-ff7aa2" alt="version v8.7.8">
 </p>
 
 <p align="center">
-  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.7/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.7.7 发布包</a>
+  <a href="https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.8/chi-desktop-pet-standalone.zip">⬇️ 下载 v8.7.8 发布包</a>
   ·
   <a href="CHANGELOG.md">更新日志</a>
   ·
@@ -44,6 +44,7 @@
 - **点击必有反馈**（v8.7.4）：面板顶部常驻提示行，每次点击都写结果——喂食成功写饱腹/心情数值变化，背包×0/饱腹已满/金币不够等拦截写清原因和差多少，点提示行直达商店；×0 按钮灰显但仍可点出原因
 - **提示行自动消失**（v8.7.6）：成功提示约 4 秒、拦截/去商店提示约 7 秒后自动恢复默认文案，不再常驻占面板；鼠标悬停在提示行上会暂停消失，点提示行去商店后恢复默认；商店/任务子窗口顶部提示同步消失
 - **免费食物修复**（v8.7.5）：修掉新存档缺 `feeds`/`pats` 键导致免费蛋糕/团子/热茶点了没反应的真 bug（存档自动补齐、进度不丢）；点击出错时提示行会写出错误并记 `error.log`，不再静默
+- **扔球修复**（v8.7.8）：修掉点扔球报 `float * dict` 错误（帧因子变量被状态字典覆盖）且主循环停摆、按钮一直灰显的问题；主循环加异常自愈（出错清忙碌状态、必重排下一帧，永不停摆），存档全字段类型清洗防同类错误
 - **开机自启动开关**（v8.7.7）：面板 ⚙ 设置 / 托盘右键 / 右键小叽一键开关，不用再手动放启动文件夹；写当前用户注册表 Run 值、pythonw 直跑不闪黑窗口，移动过文件夹路径会自动修正，旧版手动自启文件会检测并清理（只清小叽的，不误伤别的程序）
 - **6 套面板皮肤**（v8.7.3，⚙ 设置里点选立即换、会保存）：🌸樱花粉 / 🍮奶油黄 / ☁️天空蓝 / 🍃薄荷绿 / 🌌夜空星空（深色）/ 🪵原木暖棕；面板、商店/状态等子窗口、悬停说明、气泡全跟着换，按钮带描边和悬停/按下态；托盘右键和右键小叽也能换
 
@@ -118,7 +119,7 @@
 ### 第 1 步：下载，先解除锁定，再解压
 
 从 [Releases](https://github.com/QYC1259/chi-desktop-pet/releases) 下载
-[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.7/chi-desktop-pet-standalone.zip)。
+[`chi-desktop-pet-standalone.zip`](https://github.com/QYC1259/chi-desktop-pet/releases/download/v8.7.8/chi-desktop-pet-standalone.zip)。
 
 > ⚠️ **解压前先解除锁定，不然会弹「无法验证发布者」警告**：
 > 右键 zip → **属性** → 「常规」页最下方勾选 **解除锁定** → 确定，然后再解压。
