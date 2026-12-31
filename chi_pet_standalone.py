@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-小叽独立桌宠 v8.7.8（60fps）
+小叽独立桌宠 v8.7.10（60fps）
 纯 Python 标准库（tkinter + ctypes），仅 Windows，装了 Python 就能跑。
 
 功能一览：
-- 22 种姿势：站立/挥手/睡觉/跳跃/眨眼/走路/比心/摇摆/跳舞/看书/吃蛋糕/
-  伸懒腰/惊讶/生气/晃腿/躺睡/思考/欢呼/喝茶/害羞
+- 23 种姿势：站立/挥手/睡觉/跳跃/眨眼/走路/比心/摇摆/跳舞/看书/吃蛋糕/
+  伸懒腰/惊讶/生气/晃腿/躺睡/思考/欢呼/喝茶/害羞/下落（两帧摆动）
 - 待机生活：眨眼、摇摆、随机活动、自己散步、朝向并探向鼠标
 - 好感度系统：摸头/投喂涨好感，等级称号，存档 chi_save.json
 - 投喂：蛋糕/团子/热茶，不同反应
@@ -69,6 +69,15 @@
   tick 加异常自愈（清忙碌状态+提示+记日志，finally 必重排，
   主循环永不停摆）；load_save 全字段类型清洗（技能/性格/
   背包/任务计数等嵌套字段），防同类算术类型错误
+- v8.7.9 下落动画+缓降：拖到高处松手不再直挺挺加速砸下去——
+  加速度减半、终端速度封顶（随落差略增，高处不拖沓），整体
+  下落时长约旧版 1.4 倍；下落中切专用两帧姿势（双臂上举、
+  长发被风托起、左右摆像小降落伞），偶尔气泡喊一声；落地
+  压扁回弹+小尘土，高处落下还会“啪”地坐一下
+- v8.7.10 下落再慢一点：用户实测 v8.7.9 后还要更飘——初速
+  更小、松手先悬停/飘一下再缓缓加速，加速度与终端速度再降，
+  整体比 v8.7.9 再慢约五成；下落两帧摆动也放慢与速度协调，
+  小落差仍快速落地，台词与落地压扁不变（仍共 23 种姿势）
 """
 import os, sys, math, time, random, json, shutil, datetime, queue, threading
 if sys.platform != "win32":
@@ -92,7 +101,8 @@ SAVE_PATH = os.path.join(HERE, "chi_save.json")
 POSES = ("idle", "wave", "sleep", "jump", "blink",
          "walk1", "walk2", "walk3", "walk4", "heart",
          "swayl", "swayr", "dance", "read", "eat", "stretch", "surprise",
-         "pout", "sit", "lie", "think", "cheer", "tea", "shy")
+         "pout", "sit", "lie", "think", "cheer", "tea", "shy",
+         "fall1", "fall2")
 
 # ---- v8.7.1 姿势锚点（修切换动作上下跳）----
 # 每张精灵图都是 480x480，但人物在画布里的位置并不完全一致：实测
@@ -114,6 +124,8 @@ POSE_BBOX = {
     "pout": (239.5, 473), "sit": (239.5, 472), "lie": (239.5, 473),
     "think": (239.0, 472), "cheer": (239.5, 472), "tea": (239.5, 472),
     "shy": (239.0, 472),
+    # v8.7.9 下落两帧实测包围盒（docs/make_fall_frames.py 生成）
+    "fall1": (240.0, 472), "fall2": (238.5, 472),
 }
 SPRITE_CANVAS = 480
 GROUND_BOTTOM = 474     # 统一地面线：包围盒底边（不含行）对齐到源图 474
@@ -237,6 +249,63 @@ def walk_frame(phase_dist, facing, height):
     sway = max(1, round(height * 0.007))
     dx = round(math.sin(math.pi * step) * sway)
     return pose, dx, dy
+
+# ================= v8.7.10 下落再缓一点（纯逻辑，可单测）=================
+# v8.7.9：加速度 0.8、终端速度随落差 22→42、初速 1.0；60fps
+# 模拟 300px 约 0.87 秒、600px 约 1.23 秒、1300px 约 1.85 秒。
+# 用户实测后原话“下落速度慢一点”。v8.7.10：初速降到 0.35，
+# 松手先用约 0.24 秒把加速度从近乎悬停平滑放开（落差越大悬停
+# 越明显，≤60px 不悬停），加速度再降到 0.40，终端速度随落差
+# 14→28。60fps 模拟：60px 约 0.55 秒（小落差仍干脆）、300px
+# 约 1.40 秒、600px 约 1.95 秒、1300px 约 2.82 秒，整体比
+# v8.7.9 再慢约五成；落地速度 600px 约 576px/s、1300px 约
+# 828px/s。两帧姿势/左右摆动周期 0.22→0.30 秒，慢降时更飘。
+FALL_ACCEL = 0.40         # v8.7.9 为 0.8，再减半
+FALL_INITIAL_VY = 0.35    # v8.7.9 为 1.0，松手先飘一下
+FALL_HOVER_TIME = 0.24    # 加速度平滑放开时长（秒）
+FALL_POSE_PERIOD = 0.30   # 两帧交替/摆动周期（v8.7.9 为 0.22）
+FALL_POSES = ("fall1", "fall2")
+FALL_LINES = ("哇——", "要掉下去啦~", "飘呀飘~", "接住我呀！")
+
+def fall_terminal(dist):
+    """终端速度（vy 单位，与旧版一致：实际 px/s ≈ vy*30）。
+    随落差从 14 涨到 28 封顶（v8.7.9 为 22→42）。"""
+    return min(28.0, max(14.0, 12.0 + max(0.0, float(dist)) * 0.012))
+
+def fall_step(vy, frame_factor, dist, elapsed=None):
+    """推进一帧下落，返回 (新 vy, 本帧 dy)。
+
+    elapsed 为本次下落已持续秒数：前 FALL_HOVER_TIME 内加速度按
+    二次曲线从 8% 平滑放开到 100%，形成先悬停/飘一下再缓降的
+    手感；悬停强度随落差在 60→180px 间渐入，避免 60px 与 61px
+    手感突变，小落差仍快速落地。elapsed=None 时不做悬停缩放
+    （兼容纯逻辑调用），真实 tick 会传入 elapsed。"""
+    accel_scale = 1.0
+    if elapsed is not None:
+        hover = FALL_HOVER_TIME * max(
+            0.0, min(1.0, (float(dist) - 60.0) / 120.0))
+        if hover > 0 and elapsed < hover:
+            ratio = max(0.0, float(elapsed)) / hover
+            accel_scale = 0.08 + 0.92 * ratio * ratio
+    vy = min(fall_terminal(dist),
+             float(vy) + FALL_ACCEL * accel_scale * frame_factor)
+    return vy, vy * frame_factor
+
+def fall_pose(elapsed):
+    """下落姿势：两帧每 0.30 秒交替，像小降落伞慢慢左右摆。"""
+    return FALL_POSES[int(max(0.0, elapsed) / FALL_POSE_PERIOD) % 2]
+
+def fall_sway(elapsed, height):
+    """下落左右摆动绘制偏移 dx（与姿势交替同相）。"""
+    amp = max(2, min(6, round(height * 0.025)))
+    return round(math.sin(max(0.0, elapsed) / FALL_POSE_PERIOD * math.pi) * amp)
+
+def land_squash(elapsed):
+    """落地压扁回弹进度：0~0.28 秒内 1→0（1=压得最扁），
+    之后 0。绘制时按它选压扁图/回弹偏移。"""
+    if elapsed < 0 or elapsed >= 0.28:
+        return 0.0
+    return math.sin(elapsed / 0.28 * math.pi)
 
 PHRASES = {
     "morning": ["早上好呀！", "新的一天开始啦", "吃早饭了吗？", "今天也要加油哦"],
@@ -1801,6 +1870,11 @@ class Pet:
         self.wander = None
         self.vy = 0
         self.falling = False
+        self.fall_start = 0.0     # v8.7.9 下落开始时刻（姿势交替/台词）
+        self.fall_dist = 0.0      # 本次落差（终端速度/落地反馈强度）
+        self.fall_dx = 0          # 下落左右摆动绘制偏移
+        self.land_t = None        # 落地时刻（压扁回弹）
+        self._last_fall_line = 0.0
         self.lean_x = self.lean_y = 0.0
         self.clicks = []
         self.last_mouse = (0, 0)
@@ -2038,10 +2112,34 @@ class Pet:
             img = img.subsample(den)
         return img
 
+    def _scaled_xy(self, base, fx, fy):
+        """非等比缩放（落地压扁用）：x/y 各自有理数 zoom/subsample。"""
+        def ratio(target):
+            best, err = (1, 1), 1e9
+            for den in range(1, 21):
+                num = max(1, round(target * den))
+                e = abs(num / den - target)
+                if e < err:
+                    best, err = (num, den), e
+            return best
+        (nx, dx), (ny, dy) = ratio(fx), ratio(fy)
+        img = base
+        if nx > 1 or ny > 1:
+            img = img.zoom(nx, ny)
+        if dx > 1 or dy > 1:
+            img = img.subsample(dx, dy)
+        return img
+
     def apply(self):
         lv = level_from_xp(self.save.get("xp", 0))[0]
         self.eff_height = int(self.height * stage_of(lv)[2])   # 成长阶段影响体型
         self.imgs = {k: self.scaled(v) for k, v in self.bases.items()}
+        # v8.7.9 落地压扁图：sit 姿势横向拉宽 6%、纵向压到 90%，
+        # 地面线仍由 pose_draw_xy 对齐，压扁是向脚底压下去
+        self.land_imgs = {}
+        for facing in (1, -1):
+            base = self.imgs[("sit", facing)]
+            self.land_imgs[facing] = self._scaled_xy(base, 1.06, 0.90)
         i = self.imgs[("idle", 1)]
         self.w, self.h = i.width(), i.height()
         self.canvas.configure(width=self.w + 30, height=self.h + 14)
@@ -2374,7 +2472,9 @@ class Pet:
         self.drag = (e.x_root - self.x, e.y_root - self.y)
         self.press_xy = (e.x_root, e.y_root)
         self.moved = False
-        self.falling = False
+        self.falling = False    # 下落中抓住她：立刻打断，不跟手打架
+        self.fall_dx = 0
+        self.land_t = None
 
     def on_drag(self, e):
         if self.drag:
@@ -2439,8 +2539,16 @@ class Pet:
             self.check_achievements()
         elif self.moved and self.y < self.floor - 10 and not self.sit_window:
             self.falling = True
-            self.vy = 0
-            self.set_state("surprise")
+            self.vy = FALL_INITIAL_VY  # 初速更小，先悬停/飘一下（v8.7.10）
+            self.fall_start = now
+            self.fall_dist = self.floor - self.y
+            self.land_t = None
+            self.set_state("fall1" if self.fall_dist > 60 else "surprise")
+            # 高处落下偶尔喊一声（概率+冷却，不每次都喊）
+            if self.fall_dist > 260 and now - self._last_fall_line > 20 \
+                    and random.random() < 0.55:
+                self._last_fall_line = now
+                self.say(random.choice(FALL_LINES), 1.6)
             # 落点（正下方地面）就是新锚点，散步回来回这里
             self._set_anchor(self.x, self.floor)
         elif self.moved:
@@ -5039,6 +5147,8 @@ class Pet:
             self._tick_once()
         except Exception as exc:
             self.fetch = None
+            self.falling = False
+            self.fall_dx = 0
             self.hide = None
             self.walk_tour = None
             self.wander = None
@@ -5177,14 +5287,29 @@ class Pet:
                     self._set_anchor(tx, ty, persist=False)
 
         if self.falling and not animating:
-            self.vy += 1.6 * f
-            self.y += self.vy * f
+            # v8.7.10 再缓一点：先悬停/飘一下，再低加速度缓降
+            elapsed_fall = now - self.fall_start
+            self.vy, dy_fall = fall_step(
+                self.vy, f, self.fall_dist, elapsed_fall)
+            self.y += dy_fall
+            if self.fall_dist > 60:
+                self.state = fall_pose(elapsed_fall)
+                self.state_until = 0
+                self.fall_dx = fall_sway(elapsed_fall, self.h)
             if self.y >= self.floor:
                 self.y = self.floor
                 self.falling = False
+                self.fall_dx = 0
+                self.land_t = now       # 压扁回弹计时
                 self._set_anchor(self.x, self.floor, persist=False)
                 self.set_state("sit", 1.2)
-                self.say("哎哟！")
+                # 落地小尘土/星星（复用粒子系统）
+                for _ in range(7 if self.fall_dist > 260 else 4):
+                    self.particles.append(
+                        [self.w / 2 + random.randint(-34, 34), self.h - 6,
+                         random.uniform(-0.7, -0.25), random.uniform(0.6, 1.6),
+                         random.choice("✦·"), "#d8c9a3"])
+                self.say("啪！坐稳啦" if self.fall_dist > 420 else "哎哟！")
         elif self.state_until and now > self.state_until and not animating:
             self.set_state("idle")
 
@@ -5351,11 +5476,17 @@ class Pet:
                                   exit_img.height(), self.w, self.h)
             c.create_image(ex, ey, anchor="nw", image=exit_img)
         else:
-            img = self.imgs[(self.state, self.facing)]
+            # v8.7.9 落地压扁：0.28 秒内用压扁图（向脚底压），
+            # 之后自动恢复 sit 原图，回弹感靠压扁量正弦收尾
+            squash = land_squash(now - self.land_t) if self.land_t else 0.0
+            if squash > 0.25 and self.state == "sit" and not self.falling:
+                img = self.land_imgs[self.facing]
+            else:
+                img = self.imgs[(self.state, self.facing)]
             px, py = pose_draw_xy(self.state, self.facing,
                                   img.height(), self.w, self.h)
             # 走路起伏/摆动是绘制偏移：地面线基准和窗口位置都不动
-            px += self.walk_dx
+            px += self.walk_dx + (self.fall_dx if self.falling else 0)
             py += self.walk_dy
             c.create_image(px, py, anchor="nw", image=img)
             self.draw_accessory(c, dx=px - 15, dy=py)
